@@ -1,0 +1,153 @@
+"""Offline aggregation. Missing time, token and grade fields never become zero."""
+import csv
+import html
+import json
+import math
+import statistics
+from collections import Counter,defaultdict
+from pathlib import Path
+from string import Template
+ROOT=Path(__file__).resolve().parents[1]
+
+def valid(n):return type(n) in (int,float) and math.isfinite(n)
+def percentile(seq,q):
+    if not seq:return None
+    x=sorted(seq)
+    return round(x[max(0,math.ceil(q*len(x))-1)],4)
+
+def derive(x):
+    r=x.copy()
+    def diff(a,b):
+        if valid(r.get(a)) and valid(r.get(b)) and r[a]>=r[b]:return round(r[a]-r[b],4)
+    r['after_headers']=diff('first','headers')
+    r['visible_span']=diff('last','first')
+    r['drain']=diff('sec','last')
+    if r.get('sec') and r.get('verdict')=='complete':
+        if valid(r.get('chars')):r['chars_per_s']=round(r['chars']/r['sec'],3)
+        if valid(r.get('ct')):r['reported_tokens_per_s']=round(r['ct']/r['sec'],3)
+        if r['visible_span'] and r.get('postfirst_chars'):r['stream_chars_per_s']=round(r['postfirst_chars']/r['visible_span'],3)
+        if r.get('public_s'):r['time_ratio']=round(r['sec']/r['public_s'],3)
+    if r.get('task')=='Human Behavior Bench' and str(r.get('answer','')).isdigit() and str(r.get('target','')).isdigit():
+        r['error_pp']=abs(int(r['answer'])-int(r['target']))
+    if r.get('task')=='Word Art' and r.get('target') and r.get('public_answer'):
+        t=r['target'].upper()
+        ans=r['public_answer'].strip().upper()
+        r['public_exact']=t==ans
+        r['same_answer']=r.get('answer','').strip().upper()==ans if r['verdict']=='complete' and r.get('answer') else None
+        r['difference']='未完整交付' if r['verdict']!='complete' else '待核分' if r.get('grade') not in ('correct','wrong') else ('公开命中' if r['public_exact'] else '公开未逐字命中')+' / '+('实测命中' if r['grade']=='correct' else '实测未命中')
+    if r.get('stage') in ('history','roles') and r.get('variant') in ('N','M'):r['reference_scope']='输入格式有变化，仅作内部配对'
+    if r.get('public_model') and r.get('model') and r['model'] not in r['public_model']:
+        r['reference_scope']=r.get('reference_scope') or '模型标识不同或不可比'
+    if '-eap' in str(r.get('public_model','')) and '-eap' not in r.get('model',''):r['reference_scope']='公开 EAP 与接口不同，不能归因为同型号退化'
+    notes=[]
+    if r.get('ct') and r.get('output_tokens')==0:notes.append('兼容输出为零')
+    if r.get('visible') and r.get('text_tokens')==0:notes.append('正文计数为零')
+    if r.get('reason_frames') and r.get('rt')==0:notes.append('推理帧存在但计数为零')
+    if all(valid(r.get(k))for k in ('total','pt','ct')) and r['pt']+r['ct']!=r['total']:notes.append('总量口径需核对')
+    if r.get('usage') and (r.get('ct') is None or r.get('pt') is None):notes.append('缺分项')
+    if r.get('usage') is False and r.get('status')==200:notes.append('缺用量')
+    if r.get('model') and r.get('returned')and r['returned']!=r['model']:notes.append('返回别名有差异')
+    if r.get('verdict')!='complete':notes.append(r['verdict'])
+    if r.get('grade')=='wrong':notes.append('判错')
+    r['flags']=' / '.join(notes)
+    return r
+
+def summary(rr):
+    codes=Counter(r.get('status')for r in rr)
+    v=Counter(r['verdict']for r in rr)
+    ok=[r for r in rr if r['verdict']=='complete']
+    eligible=[r for r in rr if r['verdict']!='cancelled']
+    grades=Counter(r.get('grade')for r in ok)
+    total=len(eligible)
+    rated=grades['correct']+grades['wrong']
+    a=dict(n=len(rr),cancelled=v['cancelled'],eligible=total,http200=codes[200],complete=len(ok),
+           delivery_pct=round(100*len(ok)/total,2) if total else None,correct=grades['correct'],rated=rated,
+           scored_pct=round(100*grades['correct']/rated,2) if rated else None,
+           empty200=sum(r.get('status')==200 and r.get('visible')is False and r['verdict']!='cancelled' for r in rr),
+           truncated=sum(r.get('finish')=='length' for r in rr),missing_done=v['missing_done'],
+           http429=codes[429],http502=codes[502],http503=codes[503],timeout=v['timeout'],
+           disconnected=v['disconnect']+v['tls'],usage_missing=sum(r.get('usage')is False for r in ok),
+           usage_unknown=sum(r.get('usage')is None for r in ok),outcomes=json.dumps(v,ensure_ascii=False),http_codes=json.dumps(dict(codes)))
+    for k in ['sec','first','headers','first_body','first_data','after_headers','dns','tcp','tls','sent','visible_span','drain','max_gap','chars_per_s','stream_chars_per_s','reported_tokens_per_s','error_s']:
+        if k=='error_s':arr=[r['sec']for r in eligible if r['verdict']!='complete' and valid(r.get('sec'))]
+        else:arr=[r[k]for r in ok if valid(r.get(k))]
+        a[k+'_n']=len(arr)
+        if not arr:continue
+        a[k+'_p50']=round(statistics.median(arr),4)
+        a[k+'_p95']=percentile(arr,.95)
+        a[k+'_max']=round(max(arr),4)
+        a[k+'_mean']=round(statistics.mean(arr),4)
+    a['complete_with_usage']=sum(r.get('usage') is True for r in ok)
+    a['http200_pct']=round(100*codes[200]/len(rr),2)
+    a['complete_all_pct']=round(100*len(ok)/len(rr),2)
+    a['slow30']=sum(r.get('sec',0)>=30 for r in ok if valid(r.get('sec')))
+    a['slow60']=sum(r.get('sec',0)>=60 for r in ok if valid(r.get('sec')))
+    a['stall5']=sum(r['max_gap']>=5 for r in ok if valid(r.get('max_gap')))
+    return a
+
+def safe(v):
+    return "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v
+def csvfile(path,rows,cols=None):
+    with path.open('w',encoding='utf-8-sig',newline='') as f:
+        w=csv.DictWriter(f,cols or list(dict.fromkeys(k for r in rows for k in r)),extrasaction='ignore')
+        w.writeheader()
+        for r in rows:w.writerow({k:safe(v) for k,v in r.items()})
+def table(rows,head):
+    esc=lambda a:html.escape('—'if a is None or a=='' else str(a))
+    return '<div class="tbl"><table><thead><tr>'+''.join('<th>'+esc(v)+'</th>' for v in head.values())+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+esc(r.get(k))+'</td>' for k in head)+'</tr>' for r in rows)+'</tbody></table></div>'
+
+def group(rows,keys):
+    result=defaultdict(list)
+    for r in rows:result[tuple(r.get(k) for k in keys)].append(r)
+    return [dict(zip(keys,k))|summary(v) for k,v in result.items()]
+
+def compare(rows):
+    pairs=defaultdict(dict)
+    for r in rows:
+        if r.get('stage') not in ('roles','history','long','protocol','dialog','speed') or not r.get('pair'):continue
+        key=(r['model'],r['endpoint'],r['stage'],r['pair'],r.get('repeat',1))
+        pairs[key][r['variant']]=r
+    for key,g in pairs.items():
+        for left,right in [('N','H'),('H','M'),('S','L'),('H-S','H-J'),('N-S','N-J'),('JSON','SSE'),('flat','roles')]:
+            if left not in g or right not in g:continue
+            a,c=g[left],g[right]
+            both=all(r['verdict']=='complete'for r in (a,c))
+            row=dict(model=key[0],endpoint=key[1],stage=key[2],pair=key[3],contrast=left+' → '+right,both_complete=both)
+            for label,r in [('a',a),('b',c)]:
+                for field in ['id','variant','rid','verdict','grade','answer','sec','first','pt','ct','rt','cap','effort','mode','payload']:
+                    row[label+'_'+field]=r.get(field)
+            if key[2]=='protocol' and a.get('payload')!=c.get('payload'):row['warning']='协议输入不一致'
+            if both and all(valid(r.get('sec')) for r in (a,c)):row['delta_s']=round(c['sec']-a['sec'],4)
+            yield row
+
+def write(out,rows,title):
+    out=Path(out)
+    rows=[derive(q) for q in rows]
+    keys=['endpoint','model','cohort']
+    overview=group(rows,keys)
+    groups=group(rows,keys+['stage','task','mode','effort','cap','variant'])
+    csvfile(out/'performance.csv',group(rows,keys+['stage','mode','effort','cap']))
+    metrics={'id':'编号','endpoint':'接口地址','at':'北京时间','model':'请求型号','returned':'响应型号','task':'任务','stage':'阶段','case':'来源案例','source_id':'原题或对局号','url':'公开题源','locator':'定位','mode':'协议','effort':'推理档位','cap':'输出上限','nmsg':'消息数','status':'HTTP','verdict':'交付状态','grade':'答案判定','answer':'实答或摘要','public_answer':'公开实答','target':'标准或参考','dns':'DNS秒','tcp':'TCP秒','tls':'TLS秒','sent':'发完累计秒','headers':'收到响应头累计秒','first_body':'首个响应体块累计秒','first_data':'首个数据事件累计秒','first':'首个可见片段累计秒','last':'最后可见片段累计秒','after_headers':'头到正文秒','visible_span':'正文持续秒','max_gap':'最长正文停顿秒','drain':'末正文到结束秒','sec':'总秒','chars':'可见字符','chars_per_s':'端到端字符每秒','stream_chars_per_s':'流式首段后字符每秒','reported_tokens_per_s':'报告输出token每秒含等待','pt':'输入token','ct':'输出token','rt':'推理token','cached':'缓存读取','total':'总token','finish':'结束原因','done':'有DONE','usage':'有用量','flags':'核查项','rid':'请求ID','response_id':'响应ID','error':'错误','request_sha':'请求体哈希'}
+    csvfile(out/'逐笔明细.csv',[{label:r.get(k) for k,label in metrics.items()} for r in rows])
+    pairs=list(compare(rows))
+    timecols='id at endpoint model stage task mode status verdict sec first headers first_data max_gap chars_per_s pt ct rt grade answer target public_answer rid url'.split()
+    cols=timecols+[k for k in dict.fromkeys(k for r in rows for k in r) if k not in timecols and k not in ('visible_text','public_text')]
+    csvfile(out/'attempts.csv',rows,cols)
+    csvfile(out/'summary.csv',overview)
+    csvfile(out/'by-task.csv',groups)
+    csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
+    csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
+    csvfile(out/'comparison.csv',rows,'id model task source_id target public_model public_answer public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
+    source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
+    report=Template((ROOT/'assets'/'report.html').read_text())
+    content=report.substitute(title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='发出',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
+        speed=table(overview,dict(model='模型',cohort='组别',sec_n='完整计时数',sec_p50='总耗时 P50',sec_p95='P95',sec_max='最慢',first_n='首字样本',first_p50='首字 P50',first_p95='P95',max_gap_n='可测停顿数',max_gap_max='最长停顿',slow30='≥30s',slow60='≥60s',chars_per_s_p50='字符/秒 P50',error_s_n='失败计时数',error_s_p50='失败耗时 P50')),
+        pairs=table(pairs,dict(pair='配对',contrast='对照',a_id='A',b_id='B',a_verdict='A 交付',b_verdict='B 交付',a_grade='A 判定',b_grade='B 判定',delta_s='B−A 秒')) if pairs else '该批没有完整配对。',
+        details=table(rows,dict(id='案例',model='型号',task='题型',mode='协议',status='HTTP',verdict='交付',sec='总秒',first='首字秒',ct='输出',rt='推理',grade='判定',target='目标',public_answer='公开实答',answer='实答或摘要',flags='核查项',rid='请求 ID')))
+    (out/'report.html').write_text(content)
+    missing=[r for r in rows if r['verdict']!='complete']
+    (out/'feedback.md').write_text(Template((ROOT/'assets/feedback.md').read_text()).substitute(
+        title=title,counts='，'.join(f"{k} × {v}"for k,v in Counter(x['verdict']for x in rows).items()),
+        examples='\n'.join('- '+str(x['id'])+' · '+str(x.get('at'))+' · '+str(x.get('endpoint'))+' · '+str(x['verdict'])+' · '+str(x.get('rid') or '未取得请求 ID')for x in missing[:12])or'无未交付案例。'))
+    return overview
+

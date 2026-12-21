@@ -1,0 +1,45 @@
+# 公开数据地址与选题建议
+
+| 想查什么 | 公开地址 | 推荐起点 | 对照依据 |
+|---|---|---|---|
+| ASCII 图形推断 | [Kaggle Word Art 对局 ZIP](https://www.kaggle.com/datasets/kaggle/word-art-gameplay) · [评分代码](https://github.com/Kaggle/kaggle-environments/blob/master/kaggle_environments/envs/word_art/harness.py) | 先取 3 个独立对局第 1 轮第 1 猜，再单选第 4–6 轮同角色首猜 | 同一步的公开提交、上一状态 target_word 与模型实答分列 |
+| 词语联想 | [Kaggle Word Association 对局](https://www.kaggle.com/datasets/kaggle/word-association-gameplay) · [榜单](https://www.kaggle.com/benchmarks/kaggle/word-association) | 3 个不同棋盘的第一轮提示者，再测猜词者 | 比提示合法性、提示覆盖数、己方命中与陷阱。不同合法提示无唯一标准答案 |
+| 结构绘图 | [Tihu 鹈鹕规则](https://tihu.app/rules/) · [公开图库](https://tihu.app/) · [火烈鸟变体](https://habr.com/ru/articles/1102976/) | 鹈鹕骑自行车 3 次，火烈鸟骑独轮车 1 次 | 同型号、档位、日期公开样例，检查鸟种、轮数、车架、坐姿、脚踏、错位 |
+| 行为预测 | [Human Behavior Bench 公开题](https://www.tryrehearsals.com/human-behavior-bench) · [Kaggle](https://www.kaggle.com/benchmarks/rehearsals/human-behavior-bench/leaderboard) | 车险续保、支付方式、订阅涨价、负债认知 | 比百分比绝对误差。分清人类数据、公开模型预测与新预测 |
+| 多文档综合 | [Kaggle AA-LCR](https://www.kaggle.com/benchmarks/artificial-analysis/aa-lcr/versions/1) · [原始文件](https://huggingface.co/datasets/ArtificialAnalysis/AA-LCR/tree/main) | 建议题号 44 跨文档找共同人员、60 百分点变化、69 提取排序并列名单 | 标准答案及原始文档。单次长输入，不能替代长对话 |
+| 多会话记忆 | [LongMemEval 仓库](https://github.com/xiaowu0162/LongMemEval) · [清洗版数据](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/main) | knowledge-update、multi-session、temporal-reasoning、无充分证据各一题 | 比较仅证据会话及完整会话，核对时间和更新 |
+| 精确找回某轮 | [OpenAI MRCR](https://huggingface.co/datasets/openai/mrcr/tree/main) | 8 针样本，先第 2 次、再第 4 次，分长度抽取 | 核对指定次序、前缀、全文与最接近的候选轮次 |
+
+## 自动取题
+
+先确定公开模型标识。默认严格匹配，未写档位只允许无后缀或 @default。允许显式传入包含厂商路径的完整标识。需要其他模型作为对照时显式使用 --any-model，并按跨型号标注。公开版本标识有变化时不要擅自去掉版本后缀。每个对局最多取一个匹配动作。指定轮次可保证不混入后期历史。筛选条件不看公开答对与否。抽样按对局号降序，非随机总体估计。
+
+```sh
+python3 -B "$S/scripts/prepare.py" public --game word-art --public-model "$MODEL" --round 1 --count 3 --scan 20 --online --out "$D/art"
+python3 -B "$S/scripts/prepare.py" public --game word-association --role clue --public-model "$MODEL" --count 3 --archive "$D/word-association-gameplay.zip" --out "$D/clues"
+python3 -B "$S/scripts/prepare.py" history --game word-art --round 4 --public-model "$MODEL" --count 3 --online --out "$D/history"
+python3 -B "$S/scripts/prepare.py" roles --game word-art --round 4 --public-model "$MODEL" --count 3 --online --out "$D/roles"
+python3 -B "$S/scripts/audit.py" find "Word Art" --bank "$D/art"
+python3 -B "$S/scripts/audit.py" show "$CASE_ID" --bank "$D/art"
+```
+
+- --online 只无凭证读取 Kaggle 公开目录和所选成员，单次有读取预算。站点需登录、网络不支持 Range、档案格式变化或题目稀少时，用合法取得的原始 ZIP 配 --archive。--offset 跳过指定数量的对局，--episodes 传逗号分隔的对局号。先小批，找不到题就报告扫描范围。
+- catalog.json 提供 url、对局 source_id、locator、public_model、reference_sha、公开回答、可用的 token 和耗时。messages.zip 存按 SHA256 去重的角色消息。提问只取消息，绝不能拼入解答字段。--full 会显示完整输入，长题默认只读摘要。
+- 对局网址加 ?select=对局号.json 定位文件。查 steps[步骤][选手].action.call_details[0] 和该步提交。公开耗时可能含平台排队、重试，不能直接认定上游推理速度。题面变化后保留旧题库，另建目录。
+- Tihu 按榜单进入指定日期和模型档位的详情。页面常用 https://tihu.app/days/{date}/{model}/{effort}/{sample}/ 。只引用实际存在的页面。程序不自动下载或再发布第三方图片。SVG 生成、ASCII 文本猜图和真正传入图片是三种任务。
+
+## 长上下文和调查题
+
+先从上表链接获取所需公开数据。记录数据版本和文件哈希。不能从只有排行榜的网页推断逐题原答。不要将公开数据或用户生成的答卷打进 Skill 包。
+
+```sh
+python3 -B "$S/scripts/prepare.py" document --source "$D/raw" --ids 44,60,69 --out "$D/docs"
+python3 -B "$S/scripts/prepare.py" memory --source "$D/raw" --ids update,time --out "$D/memory"
+python3 -B "$S/scripts/prepare.py" mrcr --source "$D/raw" --ids needle --out "$D/mrcr"
+python3 -B "$S/scripts/prepare.py" survey --source "$D/raw" --ids survey1 --out "$D/survey"
+```
+
+- document 读取 AA-LCR_Dataset.csv 和 AA-LCR_extracted-text.zip，按文档标识顺序构造完整输入，不把参考答案写入消息。
+- 其他来源按 ID 读取单题 JSON，如 update.json。memory 取清洗版原始单条记录，保留 question_id、question_date、question、answer、answer_session_ids、haystack_sessions、haystack_dates 和 haystack_session_ids。
+- mrcr 从公开 parquet 选择单行导出为 needle.json，保留 prompt、answer、desired_msg_index、n_needles、random_string_to_prepend。校验指定位次及完整答案后构造 S/L。大文件下载和 parquet 转换独立于推理程序，优先使用已有缓存。
+- survey 与 dialog 接受人工核对的文本样本，字段为 url、source_id、messages，可另给 target、public_model、public_answer。survey 的 target 为 0–100 的整数。仅传合法授权的公开样例。改写题标明改写，禁止冒充官方复跑。

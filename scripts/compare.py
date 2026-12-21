@@ -1,0 +1,83 @@
+"""Offline pairing with a frozen bank or a second set of channel observations."""
+import argparse
+from collections import Counter,defaultdict
+import json
+import os
+from pathlib import Path
+from audit import readlog,newdir
+from report import csvfile,valid,write
+
+def comparable(model):
+    raw=(model or '').split('/')[-1]
+    return raw.removesuffix('@default')
+
+def signature(x):
+    return tuple(x.get(k) for k in ('payload','mode','cap','effort','include_usage'))
+
+def paired(left,right):
+    def groups(rows):
+        g=defaultdict(list)
+        for r in rows:
+            if not r.get('payload') or not r.get('mode') or not r.get('cap'):continue
+            g[signature(r)].append(r)
+        return g
+    a,b=groups(left),groups(right)
+    for key in sorted(set(a)&set(b),key=str):
+        for n,(x,y) in enumerate(zip(a[key],b[key]),1):
+            both=x.get('verdict')==y.get('verdict')=='complete'
+            row=dict(payload=key[0],mode=key[1],cap=key[2],effort=key[3],include_usage=key[4],
+                     occurrence=n,both_complete=both,same_model=x.get('model')==y.get('model'))
+            for prefix,r in [('a',x),('b',y)]:
+                for k in ['id','endpoint','model','rid','at','status','grade','verdict','first','sec','pt','ct','rt','answer']:
+                    row[prefix+'_'+k]=r.get(k)
+            if both:
+                for k in ('first','sec','ct','rt'):
+                    if valid(x.get(k)) and valid(y.get(k)):row['delta_'+k]=round(y[k]-x[k],4)
+                if x.get('text_sha')and y.get('text_sha'):row['exact_text']=x['text_sha']==y['text_sha']
+            yield row
+
+def enrich(rows,catalog):
+    by=defaultdict(list)
+    for v in catalog.values():by[v['payload']].append(v)
+    for x in rows:
+        r=x.copy()
+        options=by.get(r.get('payload'),[])
+        original=r.get('case',r.get('id'))
+        matches=[v for v in options if v['id']==original]
+        if len(matches)!=1:matches=[v for v in options if comparable(v.get('public_model'))==r.get('model')]
+        if len(matches)!=1:matches=options
+        if len(matches)==1:
+            v=matches[0]
+            for k in ('public_answer','public_model','target','public_s','public_pt','public_ct','public_rt','url','locator','source_id','reference_sha'):
+                if k in v:r[k]=v[k]
+            r['matched_case']=v['id']
+            r['reference_scope']='输入散列匹配，参数另核'
+            if v.get('public_model')and comparable(v['public_model'])!=r.get('model'):r['reference_scope']='题面一致，公开型号标识不同'
+            if v.get('variant') in ('N','M','S'):r['reference_scope']='派生输入，只作内部对照'
+        else:r['reference_scope']='无唯一输入匹配，未覆盖原参考'
+        yield r
+
+def main():
+    os.umask(0o077)
+    p=argparse.ArgumentParser()
+    p.add_argument('--input',required=True,type=Path)
+    dst=p.add_mutually_exclusive_group(required=True)
+    dst.add_argument('--other',type=Path);dst.add_argument('--bank',type=Path)
+    p.add_argument('--out',required=True)
+    a=p.parse_args()
+    left=list(readlog(a.input))
+    if not left:raise SystemExit('输入文件为空')
+    if a.bank:
+        data=list(enrich(left,json.loads((a.bank/'catalog.json').read_text())))
+        dest=newdir(a.out)
+        write(dest,data,'本地答卷与公开参考复核')
+        print('输入匹配',sum(bool(x.get('matched_case')) for x in data),'/',len(left))
+    else:
+        right=list(readlog(a.other));matches=list(paired(left,right))
+        if not matches:raise SystemExit('没有同输入、协议、输出上限和档位的样本，不自动放宽配对')
+        dest=newdir(a.out)
+        csvfile(dest/'matched.csv',matches)
+        print('同条件配对',len(matches),'双侧完整',sum(x['both_complete'] for x in matches),'未配对 A/B',len(left)-len(matches),len(right)-len(matches))
+    print(dest)
+if __name__=='__main__':main()
+

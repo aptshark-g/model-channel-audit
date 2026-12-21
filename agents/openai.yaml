@@ -1,0 +1,6 @@
+interface:
+  display_name: "模型渠道质量审查"
+  short_description: "分阶段核查模型可用性、速度、公开题差异和长会话表现，整理可复验证据"
+  default_prompt: "使用 $model-channel-audit 查找既有渠道证据，区分可用性、耗时和答案质量，再按授权范围选择测试阶段。"
+policy:
+  allow_implicit_invocation: true

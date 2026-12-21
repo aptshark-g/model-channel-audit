@@ -1,0 +1,22 @@
+# Only publish the reviewed skill and repository documentation.
+*
+!/.gitignore
+!/README.md
+!/SKILL.md
+!/agents/
+!/agents/openai.yaml
+!/assets/
+!/assets/feedback.md
+!/assets/report.html
+!/references/
+!/references/metrics.md
+!/references/sources.md
+!/references/stages.md
+!/scripts/
+!/scripts/audit.py
+!/scripts/compare.py
+!/scripts/prepare.py
+!/scripts/release.py
+!/scripts/report.py
+!/scripts/transport.py
+!/scripts/verify.py
