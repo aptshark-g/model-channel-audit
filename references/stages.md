@@ -27,7 +27,7 @@ python3 -B "$S/scripts/audit.py" plan history --model "$MODEL" --bank "$D/histor
 python3 -B "$S/scripts/audit.py" plan svg --ids P1 --model "$MODEL" --effort high
 ```
 
-plan 不联网。按输入长度和服务商实际费率核算预算，输出上限合计不等于费用。只有获得对应预算和用户明确测试授权后，沿用含地址的计划参数，改 plan 为 live 并追加 --send 计划摘要 --out 新目录。摘要绑定目标和请求内容。凭证只经隐藏终端提示输入。已授权一项不代表自动扩大测试范围。
+plan 不联网。按输入长度和服务商实际费率核算预算，输出上限合计不等于费用。只有获得对应预算和用户明确测试授权后，沿用含地址的计划参数，改 plan 为 live 并追加 --send 计划摘要 --out 新目录。摘要绑定目标和请求内容。凭证使用下述安全入口。已授权一项不代表自动扩大测试范围。
 
 - 逐个请求，无自动重试。--timeout 默认 210 秒，--interval 默认 2 秒，--repeat 为 1 至 10 轮，单批最多 100 笔。遇到拒绝、超时、断连或证书错误立即停止。仅 speed / protocol 遇到空文、截断、缺 DONE 或协议错误，且下一笔已获准、输入相同、上限和档位相同、仅切换 JSON / SSE 时，允许完成这一笔对照后停止。
 - --cap 改上限。公开题默认 8192 为工具控制参数，绝非 Kaggle 通用标准。--effort default 省略推理参数，auto 采用本地配置。--mode SSE 或 JSON、--no-usage 可单独控制。输入过长或费用不明先预估，别用快测自动触发多轮或长文本。
@@ -57,3 +57,21 @@ python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --other "$D/b/re
 - 400/413/415/422 先核对参数、体积和协议。500/502/504 按请求 ID 查网关和上游。没有服务端证据时不指认具体责任方。
 
 live 每笔输出 JSON，结束写 decision.json。退出 0 表示完成计划，答题仍可能有误。3 表示异常停止，4 表示需冷却，130 表示取消。不要让外层调度器因非零退出自动重跑。保留失败证据，禁止自动更换型号、渠道、凭证、地址或扩大预算。
+
+## 凭证与无人值守运行
+
+先用 plan 预览。下面的 S 是安装目录，ENDPOINT 是用户批准的完整 HTTPS 地址，MODEL 是准确型号，DIGEST 是相同参数的计划摘要，OUT 是新的私有目录。只有对应短测已获准且运行器能向 live 子进程安全注入两个变量时，才运行第二条。
+
+```sh
+python3 -B "$S/scripts/audit.py" plan quick --endpoint "$ENDPOINT" --model "$MODEL"
+python3 -B "$S/scripts/audit.py" live quick --endpoint "$ENDPOINT" --model "$MODEL" --send "$DIGEST" --out "$OUT" --credential env
+```
+
+| 入口 | 约束 |
+| --- | --- |
+| auto | 默认。有 MODEL_AUDIT_API_KEY 则核对绑定地址，否则仅在交互终端隐藏输入 |
+| env | 运行器秘密库在单次执行时注入 MODEL_AUDIT_API_KEY，另绑定 MODEL_AUDIT_ENDPOINT，必须与批准的完整地址逐字相同。地址不匹配直接停止 |
+| prompt | 由用户在本机终端隐藏输入，不能关闭回显时停止 |
+| stdin | 仅由用户授权的密钥管理器向标准输入管道输出一行，禁止普通文件重定向、明文命令、脚本拼接和 here-document。程序能检查管道类型，调用方仍须核实来源和对应目标 |
+
+仅将凭证交给可信的单次进程。禁止全局导出、命令跟踪、输出运行环境和故障时打印密钥。代码不会读取本地凭证文件。退出 5 时从标准输出读取 credential_required，未创建实测目录。退出 2 表示命令参数解析错误。失效、禁用、余额或权限问题均由用户或供应方处理，不自行改配置。

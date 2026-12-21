@@ -2,7 +2,8 @@
 <style>body{background:#f5f7fa;color:#152e41;margin:4vw;font:15px/1.65 system-ui}b,h2{color:#00706b}h2{margin:32px 0 6px}small{letter-spacing:.06em}table{width:100%;border-collapse:separate;border-spacing:0;background:white;font-size:13px}td,th{text-align:left;padding:9px 12px;border-bottom:1px solid #e6edf2;max-width:360px;min-width:46px;overflow-wrap:anywhere}th{position:sticky;top:0;background:#15364a;color:white;white-space:nowrap}td:first-child{min-width:100px}tr:hover{background:#effaf7}.tbl{border-radius:10px;overflow:auto;max-height:65vh}a{color:#0a625e}p{max-width:1100px}</style>
 <small>MODEL CHANNEL AUDIT　/　$count 笔实际请求</small><h1>$title</h1>
 <a href="逐笔明细.csv">中文逐笔明细</a>　<a href="attempts.csv">全部字段</a>　<a href="performance.csv">阶段测速</a>　<a href="by-task.csv">同条件分组</a>　<a href="diagnostics.csv">异常诊断</a>　<a href="issues.csv">异常</a>　<a href="comparison.csv">公开与实答</a>　<a href="pairs.csv">配对</a>　<a href="feedback.md">反馈草稿</a>
-<h2>异常诊断与处理建议</h2><p>离线复核显示建议动作，不补发请求。未确认的上游原因须凭请求 ID 核查。</p>$diagnosis\n<h2>01　可用性</h2><p>交付率为完整正文笔数除以发出减人工停止。HTTP、空文、截断等列可重叠。交付和正确性独立核算。破折号代表未采集、未判定或不适用。</p>$summary
+<h2>异常诊断与处理建议</h2><p>离线复核显示建议动作，不补发请求。未确认的上游原因须凭请求 ID 核查。</p>$diagnosis
+<h2>01　可用性</h2><p>交付率为完整正文笔数除以发出减人工停止。HTTP、空文、截断等列可重叠。交付和正确性独立核算。破折号代表未采集、未判定或不适用。</p>$summary
 <h2>02　等待与吞吐</h2><p>单位为秒。成功和失败分开计时，首字仅指首个可见正文，流式心跳及推理占位不计。P50 为中位数，P95 取向上取整秩。样本少于 20 时 P95 常为最大值。混合任务的汇总只描述本批，比较渠道请看同题同参数分组。</p>$speed
 <h2>03　配对差异</h2><p>N 去历史，H 单条历史，M 按角色拆分。S 和 L 单独出现时表示缩短与完整输入，后缀 -S 和 -J 表示流式与非流式。仅两边均完整时计算耗时差。</p>$pairs
 <h2>04　逐题交付与回答</h2><p>公开模型原答也可能错误。相同猜测、风格或推理量不能证明模型身份。明细 CSV 含题目地址及来源定位，反馈前先移除不相关渠道和标识。</p>$details<h2>05　题源与实测地址</h2><p>题源仅供复核。公开对局号与请求 ID 属于不同系统。历史接口不自动复用。</p>$sources</html>

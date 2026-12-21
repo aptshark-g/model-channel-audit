@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
 import time
 import warnings
@@ -189,12 +190,53 @@ def newdir(path):
     p.mkdir(mode=0o700,parents=True,exist_ok=False)
     return p
 
+class SafeParser(argparse.ArgumentParser):
+    def error(self,message):
+        # argparse normally echoes unknown values, including misplaced credentials.
+        self.exit(2,'参数无效，请查看 --help。命令行不接受密钥。\n')
+
+
+class CredentialError(Exception):
+    pass
+
+
+def credential(source, endpoint):
+    value=os.environ.pop('MODEL_AUDIT_API_KEY',None)
+    bound=os.environ.pop('MODEL_AUDIT_ENDPOINT',None)
+    if source=='auto':
+        source='env' if value is not None else 'prompt'
+    try:
+        if source=='env':
+            if bound!=endpoint or not value:
+                raise CredentialError('需要运行器注入凭证及完全相符的目标地址。')
+        elif source=='stdin':
+            if not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+                raise CredentialError('只允许受信密钥管理器的管道输入。')
+            value=sys.stdin.buffer.readline(4098).rstrip(b'\r\n').decode('ascii')
+        elif source=='prompt' and sys.stdin.isatty():
+            with warnings.catch_warnings():
+                warnings.simplefilter('error',getpass.GetPassWarning)
+                value=getpass.getpass('仅用于指定 HTTPS 地址的凭证（不保存） ')
+        else:
+            raise CredentialError('缺少安全凭证来源，请使用运行器秘密注入或本地隐藏输入。')
+    except (OSError,EOFError,UnicodeError,getpass.GetPassWarning,AttributeError,ValueError):
+        raise CredentialError('安全凭证输入不可用。') from None
+    if not value or not re.fullmatch(r'[!-~]{1,4096}',value):
+        raise CredentialError('凭证格式无效。')
+    return value
+
+
 def live(a,jobs,info,digest):
     if not a.endpoint or digest!=a.send:raise ValueError('先用完整地址预览，核对计划摘要')
-    if not sys.stdin.isatty():raise ValueError('请在交互终端使用隐藏输入')
-    warnings.filterwarnings('error',category=getpass.GetPassWarning)
-    secret=getpass.getpass('仅用于指定 HTTPS 地址的凭证（不保存） ')
-    if not secret or any(x.isspace() for x in secret):raise ValueError('凭证格式无效')
+    try:
+        secret=credential(a.credential,a.endpoint)
+        if secret in json.dumps(jobs,ensure_ascii=False) or secret in json.dumps(info,ensure_ascii=False):
+            raise CredentialError('凭证与计划内容重叠，拒绝发送或写出。')
+    except CredentialError as exc:
+        print(json.dumps(dict(reason='credential_required',action='stop',exit_code=5,
+              attempted=0,skipped=len(jobs),stopped=True,automatic_retry=False,
+              next_step=str(exc)+' 禁止生成临时脚本、文件或伪终端。'),ensure_ascii=False))
+        return 5
     out=newdir(a.out)
     (out/'plan.json').write_text(json.dumps(info,ensure_ascii=False,indent=2))
     rows=[]
@@ -257,7 +299,7 @@ def live(a,jobs,info,digest):
 def main():
     global BANK
     os.umask(0o077)
-    p=argparse.ArgumentParser(description='模型渠道质量审查，默认离线')
+    p=SafeParser(description='模型渠道质量审查，默认离线')
     sub=p.add_subparsers(dest='cmd',required=True)
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=25)
     h=sub.add_parser('show');h.add_argument('case');h.add_argument('--full',action='store_true')
@@ -271,7 +313,10 @@ def main():
         cp.add_argument('--no-usage',action='store_true')
         cp.add_argument('--interval',type=float,default=2)
         cp.add_argument('--timeout',type=int,default=210)
-        if name=='live':cp.add_argument('--send',required=True);cp.add_argument('--out',required=True)
+        if name=='live':
+            cp.add_argument('--send',required=True)
+            cp.add_argument('--out',required=True)
+            cp.add_argument('--credential',choices=('auto','prompt','env','stdin'),default='auto')
     for name in ['find','show','plan','live']:
         sub.choices[name].add_argument('--bank',type=Path)
     a=p.parse_args()
@@ -295,8 +340,8 @@ def main():
         print(out/'report.html',len(rows),'笔')
     else:
         jobs,info,digest=plan(a)
-        explain(jobs,info,digest)
         if a.cmd=='live':return live(a,jobs,info,digest)
+        explain(jobs,info,digest)
 if __name__=='__main__':
     try:sys.exit(main())
     except (KeyError,ValueError,FileExistsError) as exc:sys.exit(redact(str(exc)))

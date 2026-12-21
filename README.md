@@ -17,6 +17,14 @@ python3 -B "$S/scripts/audit.py" plan quick --model example
 
 自检使用合成数据。预览不联网，不要求密钥。仅显式执行 `audit.py live` 才会调用付费模型。
 
+## WorkBuddy 和其他 Agent
+
+可直接交给 Agent 的任务描述如下。将地址与型号改为实际值，凭证单独配置。
+
+> 使用 model-channel-audit 对指定 HTTPS Chat Completions 地址和模型做 quick 预览。已有实测授权和运行器安全凭证时按原预算执行，异常按 decision.json 停止并给出排障建议。没有安全凭证时只给预览。不得自行写脚本、存密钥或重试。
+
+[无人值守运行说明](references/stages.md#凭证与无人值守运行)涵盖按目标绑定的秘密注入和管道输入。已有结果可直接用 offline，不必重新消费。遇到 503 先看错误码和响应证据，[分清 New API 无渠道、选渠异常和一般服务故障](references/stages.md#new-api-与兼容网关排障)。本地 diagnostics.csv 和反馈草稿含私有运行标识，外发前请筛选。
+
 ## 选择阶段
 
 | 要回答的问题 | 入口 |

@@ -1,5 +1,10 @@
 """Run invariant tests without endpoints, secrets, subprocesses or network access."""
 import json
+import os
+import secrets
+import sys
+from contextlib import redirect_stdout,redirect_stderr
+from io import StringIO
 import re
 import socket
 import tempfile
@@ -87,11 +92,65 @@ def test_decisions():
     require(decide(a,b,True)['action']=='stop' and decide(a)['action']=='stop','no new requests')
 
 
+def test_runner(tmp):
+    url='https://example.invalid/v1/chat/completions'
+    a=Namespace(stage='quick',model='demo',endpoint=url,ids=None,repeat=1,timeout=5,
+                interval=0,mode='auto',cap=None,effort='auto',no_usage=False,credential='auto',out=tmp/'live')
+    jobs,info,a.send=audit.plan(a)
+    token=secrets.token_hex(20)
+    env={'MODEL_AUDIT_API_KEY':token,'MODEL_AUDIT_ENDPOINT':url}
+    with patch.object(audit,'request',side_effect=AssertionError('must not send')),patch.object(sys,'stdin',StringIO()):
+        for source,settings in [('auto',{}),('env',env|{'MODEL_AUDIT_ENDPOINT':url+'/other'}),('env',{}),('stdin',{})]:
+            a.credential=source
+            with patch.dict(os.environ,settings,clear=True),redirect_stdout(StringIO()) as out:
+                require(audit.live(a,jobs,info,a.send)==5 and not a.out.exists(),'no safe credential')
+                require(json.loads(out.getvalue())['attempted']==0 and token not in out.getvalue(),'credential status')
+    with Path(__file__).open() as f,patch.object(sys,'stdin',f):
+        try:audit.credential('stdin',url)
+        except audit.CredentialError:pass
+        else:raise AssertionError('regular file accepted')
+    r,w=os.pipe()
+    with os.fdopen(w,'w') as f:f.write(token+'\n')
+    with os.fdopen(r) as f,patch.object(sys,'stdin',f):
+        require(audit.credential('stdin',url)==token,'pipe')
+    with redirect_stderr(StringIO()) as err:
+        try:audit.SafeParser().parse_args(['--key',token])
+        except SystemExit as failure:require(failure.code==2 and token not in err.getvalue(),'argument leakage')
+        else:raise AssertionError('unsafe arguments')
+    a.credential='env'
+    message='No available channel for model demo under group test (distributor) (request id: inner-123) '+token
+    raw=json.dumps(dict(error=dict(code='model_not_found',message=message))).encode()
+    def fake(self):
+        self.sock=Wire(b'HTTP/1.1 503 X\r\nX-Request-Id: outer-123\r\nContent-Type: application/json\r\nContent-Length: '+str(len(raw)).encode()+b'\r\n\r\n'+raw)
+    with patch.dict(os.environ,env,clear=True),patch.object(transport.Connection,'connect',fake),redirect_stdout(StringIO()) as out:
+        require(audit.live(a,jobs,info,a.send)==3,'hard stop')
+        require('MODEL_AUDIT_API_KEY' not in os.environ and token not in out.getvalue(),'env/stdout')
+    decision=json.loads((a.out/'decision.json').read_text())
+    require(decision['attempted']==decision['skipped']==1 and decision['reason']=='route_unavailable','remaining plan')
+    require(all(token.encode() not in f.read_bytes() for f in a.out.iterdir()),'credential reflected into files')
+    for name in ('feedback.md','diagnostics.csv','report.html'):
+        data=(a.out/name).read_text()
+        require(all(x in data for x in ('outer-123','inner-123','无可用渠道')),'diagnostic evidence')
+    a.stage='speed'
+    a.out=tmp/'control'
+    jobs,info,a.send=audit.plan(a)
+    common=dict(endpoint=url,model='demo',status=200,sec=1)
+    with patch.dict(os.environ,env,clear=True),redirect_stdout(StringIO()),patch.object(audit,'request',side_effect=[
+        common|dict(verdict='empty'),common|dict(verdict='complete',visible_text='1382')]) as send:
+        require(audit.live(a,jobs,info,a.send)==3 and send.call_count==2,'one control only')
+    require(json.loads((a.out/'decision.json').read_text())['reason']=='control_finished','control stop')
+    a.out=tmp/'cooldown'
+    with patch.dict(os.environ,env,clear=True),redirect_stdout(StringIO()),patch.object(audit,'request',
+            return_value=common|dict(status=429,verdict='http_429',retry_after='30')) as send:
+        require(audit.live(a,jobs,info,a.send)==4 and send.call_count==1,'no retry on cooldown')
+
+
 def run():
     test_protocol()
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
+        test_runner(tmp)
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)
         for mode,n in [('quick',2),('speed',6),('svg',4)]:
             a.stage=mode
