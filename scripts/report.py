@@ -7,6 +7,7 @@ import statistics
 from collections import Counter,defaultdict
 from pathlib import Path
 from string import Template
+from diagnosis import diagnose
 ROOT=Path(__file__).resolve().parents[1]
 
 def valid(n):return type(n) in (int,float) and math.isfinite(n)
@@ -17,6 +18,10 @@ def percentile(seq,q):
 
 def derive(x):
     r=x.copy()
+    finding=diagnose(x)
+    if x.get('action') in ('paired_control','stop') and x.get('category')==finding['category']:
+        finding.update(action=x['action'])
+    r.update(finding)
     def diff(a,b):
         if valid(r.get(a)) and valid(r.get(b)) and r[a]>=r[b]:return round(r[a]-r[b],4)
     r['after_headers']=diff('first','headers')
@@ -127,8 +132,10 @@ def write(out,rows,title):
     overview=group(rows,keys)
     groups=group(rows,keys+['stage','task','mode','effort','cap','variant'])
     csvfile(out/'performance.csv',group(rows,keys+['stage','mode','effort','cap']))
-    metrics={'id':'编号','endpoint':'接口地址','at':'北京时间','model':'请求型号','returned':'响应型号','task':'任务','stage':'阶段','case':'来源案例','source_id':'原题或对局号','url':'公开题源','locator':'定位','mode':'协议','effort':'推理档位','cap':'输出上限','nmsg':'消息数','status':'HTTP','verdict':'交付状态','grade':'答案判定','answer':'实答或摘要','public_answer':'公开实答','target':'标准或参考','dns':'DNS秒','tcp':'TCP秒','tls':'TLS秒','sent':'发完累计秒','headers':'收到响应头累计秒','first_body':'首个响应体块累计秒','first_data':'首个数据事件累计秒','first':'首个可见片段累计秒','last':'最后可见片段累计秒','after_headers':'头到正文秒','visible_span':'正文持续秒','max_gap':'最长正文停顿秒','drain':'末正文到结束秒','sec':'总秒','chars':'可见字符','chars_per_s':'端到端字符每秒','stream_chars_per_s':'流式首段后字符每秒','reported_tokens_per_s':'报告输出token每秒含等待','pt':'输入token','ct':'输出token','rt':'推理token','cached':'缓存读取','total':'总token','finish':'结束原因','done':'有DONE','usage':'有用量','flags':'核查项','rid':'请求ID','response_id':'响应ID','error':'错误','request_sha':'请求体哈希'}
+    metrics={'id':'编号','endpoint':'接口地址','at':'北京时间','model':'请求型号','returned':'响应型号','task':'任务','stage':'阶段','case':'来源案例','source_id':'原题或对局号','url':'公开题源','locator':'定位','mode':'协议','effort':'推理档位','cap':'输出上限','nmsg':'消息数','status':'HTTP','verdict':'交付状态','grade':'答案判定','answer':'实答或摘要','public_answer':'公开实答','target':'标准或参考','dns':'DNS秒','tcp':'TCP秒','tls':'TLS秒','sent':'发完累计秒','headers':'收到响应头累计秒','first_body':'首个响应体块累计秒','first_data':'首个数据事件累计秒','first':'首个可见片段累计秒','last':'最后可见片段累计秒','after_headers':'头到正文秒','visible_span':'正文持续秒','max_gap':'最长正文停顿秒','drain':'末正文到结束秒','sec':'总秒','chars':'可见字符','chars_per_s':'端到端字符每秒','stream_chars_per_s':'流式首段后字符每秒','reported_tokens_per_s':'报告输出token每秒含等待','pt':'输入token','ct':'输出token','rt':'推理token','cached':'缓存读取','total':'总token','finish':'结束原因','done':'有DONE','usage':'有用量','flags':'核查项','rid':'请求ID','body_request_ids':'错误体请求ID','route_group':'回报分组','response_id':'响应ID','error_code':'服务端错误码','category':'分类','cause':'证据说明','action':'决策','next_step':'处理建议','retry_after_s':'原响应冷却秒数','error':'错误','request_sha':'请求体哈希'}
     csvfile(out/'逐笔明细.csv',[{label:r.get(k) for k,label in metrics.items()} for r in rows])
+    decisions=[r for r in rows if r['category']!='delivered']
+    csvfile(out/'diagnostics.csv',decisions,'id at endpoint model status error_code category cause action next_step retry_after_s rid body_request_ids route_group'.split())
     pairs=list(compare(rows))
     timecols='id at endpoint model stage task mode status verdict sec first headers first_data max_gap chars_per_s pt ct rt grade answer target public_answer rid url'.split()
     cols=timecols+[k for k in dict.fromkeys(k for r in rows for k in r) if k not in timecols and k not in ('visible_text','public_text')]
@@ -140,14 +147,22 @@ def write(out,rows,title):
     csvfile(out/'comparison.csv',rows,'id model task source_id target public_model public_answer public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
-    content=report.substitute(title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='发出',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
+    diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
+    content=report.substitute(diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='发出',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
         speed=table(overview,dict(model='模型',cohort='组别',sec_n='完整计时数',sec_p50='总耗时 P50',sec_p95='P95',sec_max='最慢',first_n='首字样本',first_p50='首字 P50',first_p95='P95',max_gap_n='可测停顿数',max_gap_max='最长停顿',slow30='≥30s',slow60='≥60s',chars_per_s_p50='字符/秒 P50',error_s_n='失败计时数',error_s_p50='失败耗时 P50')),
         pairs=table(pairs,dict(pair='配对',contrast='对照',a_id='A',b_id='B',a_verdict='A 交付',b_verdict='B 交付',a_grade='A 判定',b_grade='B 判定',delta_s='B−A 秒')) if pairs else '该批没有完整配对。',
         details=table(rows,dict(id='案例',model='型号',task='题型',mode='协议',status='HTTP',verdict='交付',sec='总秒',first='首字秒',ct='输出',rt='推理',grade='判定',target='目标',public_answer='公开实答',answer='实答或摘要',flags='核查项',rid='请求 ID')))
     (out/'report.html').write_text(content)
     missing=[r for r in rows if r['verdict']!='complete']
-    (out/'feedback.md').write_text(Template((ROOT/'assets/feedback.md').read_text()).substitute(
-        title=title,counts='，'.join(f"{k} × {v}"for k,v in Counter(x['verdict']for x in rows).items()),
-        examples='\n'.join('- '+str(x['id'])+' · '+str(x.get('at'))+' · '+str(x.get('endpoint'))+' · '+str(x['verdict'])+' · '+str(x.get('rid') or '未取得请求 ID')for x in missing[:12])or'无未交付案例。'))
-    return overview
+    notes=Counter((x['cause'],x['next_step']) for x in decisions)
+    advice='\n'.join(f'- {cause} × {n}。{step}' for (cause,step),n in notes.items())
+    def clean(v):
+        return str(v or '—').replace('\\','').replace('\n',' ').replace('\r',' ').replace('`','').replace('<','').replace('>','')[:180]
+    def example(x):
+        parts=['id','at','model','status','error_code','verdict','rid','body_request_ids','route_group']
+        return '- '+' · '.join('`'+clean(x.get(k))+'`'for k in parts)
 
+    (out/'feedback.md').write_text(Template((ROOT/'assets/feedback.md').read_text()).substitute(
+        title=title,advice=advice or '没有需核查的异常。',counts='，'.join(f"{k} × {v}"for k,v in Counter(x['verdict']for x in rows).items()),
+        examples='\n'.join(example(x) for x in missing[:12])or'无未交付案例。'))
+    return overview

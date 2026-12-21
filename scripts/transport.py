@@ -67,11 +67,13 @@ class Capture:
             r.setdefault('first_data',t)
             r['data_frames']+=1
             for k,field in [('returned','model'),('response_id','id')]:
-                if isinstance(o.get(field),str):r[k]=o[field][:150]
+                if isinstance(o.get(field),str):r[k]=o[field]
             if o.get('error'):
                 err=o['error']
-                r['error']=str(err.get('message') or err)[:400] if isinstance(err,dict) else str(err)[:400]
-                if isinstance(err,dict):r['error_code']=str(err.get('code') or err.get('type') or '')[:96]
+                r['error']=str(err.get('message') or err) if isinstance(err,dict) else str(err)
+                if isinstance(err,dict):
+                    r['error_code']=str(err.get('code') or err.get('type') or '')
+                    r['error_type']=str(err.get('type') or '')
             u=o.get('usage')
             if isinstance(u,dict) and u:
                 r['usage_frames']+=1
@@ -86,7 +88,7 @@ class Capture:
             c=(o.get('choices') or [{}])[0]
             delta=c.get('delta') or c.get('message') or {}
             if delta.get('reasoning_content') or delta.get('reasoning'):r['reason_frames']+=1
-            if c.get('finish_reason'):r['finish']=str(c['finish_reason'])[:80]
+            if c.get('finish_reason'):r['finish']=str(c['finish_reason'])
             text=visible(delta)
             if text:
                 if not self.parts:r['first']=t
@@ -181,10 +183,10 @@ def request(endpoint, body, token, timeout):
         r.update(status=response.status,headers=elapsed())
         for h in ['x-oneapi-request-id','x-request-id','request-id']:
             if response.getheader(h):
-                r['rid']=response.getheader(h)[:160]
+                r['rid']=response.getheader(h)
                 break
         for h in ['Retry-After','X-RateLimit-Remaining-Requests','X-RateLimit-Remaining-Tokens']:
-            if response.getheader(h):r[h]=response.getheader(h)[:90]
+            if response.getheader(h):r[h]=response.getheader(h)
         stream='text/event-stream' in (response.getheader('Content-Type') or '').lower()
         cap.stream=stream
         if stream!=sse and r['status']==200:r['protocol_error']=True
@@ -218,5 +220,8 @@ def request(endpoint, body, token, timeout):
     r.update(sec=elapsed(),response_sha=raw.hexdigest())
     cap.finish()
     r['verdict']=classify(r)
-    return {k:redact(v,token) if isinstance(v,str) else v for k,v in r.items()}
+    clean={k:redact(v,token) if isinstance(v,str) else v for k,v in r.items()}
+    for k,size in [('error',600),('error_type',96),('error_code',96),('rid',160),('response_id',150),('returned',150),('finish',80)]:
+        if k in clean:clean[k]=clean[k][:size]
+    return clean
 

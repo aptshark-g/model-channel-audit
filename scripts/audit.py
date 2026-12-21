@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 from report import ROOT,write
+from diagnosis import decide
 from transport import request,sha,redact
 
 STAGES=('quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
@@ -197,11 +198,12 @@ def live(a,jobs,info,digest):
     out=newdir(a.out)
     (out/'plan.json').write_text(json.dumps(info,ensure_ascii=False,indent=2))
     rows=[]
-    consecutive=0
-    reason='计划结束'
+    pending_control=False
+    reason='finished'
+    code=0
     def deadline(sig,frame):raise TimeoutError()
     try:
-        for meta,body in jobs:
+        for i,(meta,body) in enumerate(jobs):
             if rows:time.sleep(a.interval)
             before=time.monotonic()
             try:
@@ -217,6 +219,10 @@ def live(a,jobs,info,digest):
             try:grade(r,body)
             except (KeyError,IndexError,TypeError,StopIteration,ValueError):
                 r.update(grade='review',notes='自动判分缺少依据')
+            upcoming=jobs[i+1][0] if i+1<len(jobs) else None
+            r.update(decide(r,upcoming,pending_control))
+            if pending_control and r['action']=='continue':
+                r.update(action='stop',next_step='配对对照已完成，检查两笔协议差异后再决定是否继续。')
             if r.get('svg_valid'):
                 # Keep model output as inert text. Inspect in an isolated renderer.
                 r['art']=r['id']+'.svg.txt'
@@ -226,16 +232,27 @@ def live(a,jobs,info,digest):
                 f.flush()
                 os.fsync(f.fileno())
             rows.append(r)
-            print(r['id'],r['verdict'],r.get('sec'),r.get('rid','—'),flush=True)
-            consecutive=0 if r['verdict']=='complete' else consecutive+1
-            if r.get('status') in (400,401,402,403,404,413,429) or r['verdict']in ('cancelled','timeout','tls','body_limit') or consecutive>=2:
-                reason='保护停止 '+r['verdict']
+            print(json.dumps({k:r.get(k) for k in ('id','status','verdict','sec','category','action','cause','next_step','retry_after_s')}, ensure_ascii=False),flush=True)
+            pending_control=r['action']=='paired_control'
+            if r['action'] in ('stop','cooldown'):
+                reason=r['category'] if r['verdict']!='complete' else 'control_finished'
+                code=130 if reason=='cancelled' else 4 if r['action']=='cooldown' else 3
                 break
-    except KeyboardInterrupt:reason='用户中止'
+    except KeyboardInterrupt:
+        reason='cancelled'
+        code=130
     finally:
         secret=None
+        decision=dict(reason=reason,exit_code=code,attempted=len(rows),skipped=len(jobs)-len(rows),
+                      stopped=bool(code),automatic_retry=False)
+        if rows:
+            decision.update({k:rows[-1].get(k) for k in ('cause','action','next_step','retry_after_s')})
+        if code==130:
+            decision.update(action='stop',next_step='用户中止，无自动重试。')
+        (out/'decision.json').write_text(json.dumps(decision,ensure_ascii=False,indent=2))
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
-        print(out,reason,'实际记录',len(rows),'未执行',len(jobs)-len(rows))
+        print(json.dumps(decision,ensure_ascii=False),flush=True)
+    return code
 
 def main():
     global BANK
@@ -244,7 +261,7 @@ def main():
     sub=p.add_subparsers(dest='cmd',required=True)
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=25)
     h=sub.add_parser('show');h.add_argument('case');h.add_argument('--full',action='store_true')
-    r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True);r.add_argument('--prefix',default='')
+    r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True,action='append');r.add_argument('--prefix',default='')
     for name in ['plan','live']:
         cp=sub.add_parser(name)
         cp.add_argument('stage',choices=STAGES);cp.add_argument('--model',required=True)
@@ -262,7 +279,7 @@ def main():
     if a.cmd in ('find','show') and not BANK:raise ValueError('指定 --bank')
     if a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]
-        for v in recs[:a.limit]:print(v['id'],v['model'],v['stage'],v['task'],v.get('source_id',''),v.get('url')or'本地自拟')
+        for v in recs[:a.limit]:print(v['id'],v.get('public_model') or v.get('model','—'),v['stage'],v['task'],v.get('source_id',''),v.get('url')or'本地自拟')
         print(len(recs),'entries',BANK/'catalog.json')
     elif a.cmd=='show':
         v=catalog()[a.case]
@@ -270,7 +287,7 @@ def main():
         text=json.dumps(messages(v),ensure_ascii=False,indent=2)
         print(text if a.full else text[:1600])
     elif a.cmd=='offline':
-        rows=list(readlog(a.input))
+        rows=[r for source in a.input for r in readlog(source)]
         rows=[x for x in rows if x['id'].startswith(a.prefix)]
         if not rows:raise ValueError('未找到样本')
         out=newdir(a.out)
@@ -279,8 +296,8 @@ def main():
     else:
         jobs,info,digest=plan(a)
         explain(jobs,info,digest)
-        if a.cmd=='live':live(a,jobs,info,digest)
+        if a.cmd=='live':return live(a,jobs,info,digest)
 if __name__=='__main__':
-    try:main()
+    try:sys.exit(main())
     except (KeyError,ValueError,FileExistsError) as exc:sys.exit(redact(str(exc)))
 

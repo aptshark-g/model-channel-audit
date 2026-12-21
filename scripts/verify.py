@@ -11,6 +11,7 @@ from unittest.mock import patch
 from io import BytesIO
 import http.client
 import audit
+from diagnosis import decide
 import report
 import transport
 from audit import ROOT
@@ -57,8 +58,38 @@ def test_protocol():
 import prepare
 import compare
 
+def test_decisions():
+    cases=[
+        (401,'','authentication'),(403,'IP not allowed','ip_denied'),
+        (403,'该令牌无权访问模型 demo','model_denied'),(403,'无权访问该分组','group_denied'),
+        (403,'','permission'),(404,'model not found','model_unavailable'),
+        (404,'Not Found','bad_request'),(503,'模型未启用','model_disabled'),
+        (503,'model_not_found','model_unavailable'),(503,'','upstream_503'),
+        (503,'分组 demo 下模型 sample 无可用渠道（distributor）','route_unavailable'),
+        (503,'获取分组 demo 下模型 sample 的可用渠道失败','route_lookup_failed'),
+        (503,'No available channel keys','upstream_503'),
+        (503,'circuit breaker open','circuit_open'),(429,'insufficient_quota','balance'),
+        (429,'upstream rate limit','rate_upstream'),(429,'TPM exceeded','rate_tpm'),
+        (429,'RPM exceeded','rate_rpm'),(429,'同一 IP 请求过多','rate_ip'),
+        (429,'too many concurrent requests','rate_concurrency'),(429,'','rate_limit'),
+        (200,'no available channel for model demo','route_unavailable')]
+    for status,message,kind in cases:
+        v=decide(dict(status=status,error=message,verdict='inband_error' if status==200 else 'http_'+str(status)))
+        require(v['category']==kind and v['action']==('cooldown' if kind.startswith('rate_') else 'stop'),kind)
+    v=decide(dict(status=429,at='2024-01-01T00:00:00+00:00',headers=.1,retry_after='Mon, 01 Jan 2024 00:00:05 GMT'))
+    require(v['retry_after_s']==5,'HTTP date at original request')
+    require(decide({'status':502,'Retry-After':'7'})['retry_after_s']==7,'cooldown')
+    a=dict(verdict='empty',stage='speed',mode='JSON',pair='demo',payload='abc',cap=50,repeat=1,effort='high')
+    b=a|dict(mode='SSE')
+    require(decide(a,b)['action']=='paired_control','approved control')
+    for change in [dict(pair='other'),dict(payload='other'),dict(cap=51),dict(repeat=2),dict(effort='low'),dict(mode='JSON')]:
+        require(decide(a,b|change)['action']=='stop','control mismatch')
+    require(decide(a,b,True)['action']=='stop' and decide(a)['action']=='stop','no new requests')
+
+
 def run():
     test_protocol()
+    test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)
