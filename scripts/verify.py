@@ -64,6 +64,31 @@ def test_protocol():
 import prepare
 import compare
 
+def test_metrics():
+    c=transport.Capture(True)
+    for t,val in [(.1,{'content':' '}),(.2,{'reasoning_content':'not-visible'}),(5.5,{'content':'OK'}),
+                  (5.8,{'content':'\n'}),(6,{'content':'!'}),(7,{'content':' '})]:
+        c.event(t,json.dumps(dict(choices=[dict(delta=val,finish_reason='stop' if t==7 else None)])).encode())
+    c.event(7.1,b'[DONE]')
+    row=c.finish()|dict(mode='SSE',status=200)
+    require(row['visible_text']==' OK\n! ' and row['first_reason']==.2,'preserve text only')
+    require((row['first'],row['last'],row['max_gap'],row['terminal_at'])==(5.5,6,.5,7.1),'visible timing')
+    require(transport.classify(row)=='complete','single DONE')
+    c.event(7.3,b'[DONE]')
+    dup=c.finish()|dict(mode='SSE',status=200)
+    require(transport.classify(dup)=='protocol' and dup['terminal_count']==2,'duplicate DONE')
+    for usage,state in [(None,'missing'),({},'invalid'),({'prompt_tokens':None,'completion_tokens':'unknown'},'invalid'),
+                        ({'prompt_tokens':True},'invalid'),({'total_tokens':3},'partial'),
+                        ({'prompt_tokens':0,'completion_tokens':3,'total_tokens':3},'complete'),
+                        ({'prompt_tokens':9,'completion_tokens':0},'inconsistent'),
+                        ({'prompt_tokens':1,'completion_tokens':2,'total_tokens':9},'inconsistent')]:
+        c=transport.Capture(False)
+        c.event(1,json.dumps(dict(choices=[dict(message=dict(content='ok'),finish_reason='stop')],usage=usage)).encode())
+        row=c.finish()|dict(status=200,verdict='complete')
+        require(row['usage_state']==state and row['usage']==(state=='complete'),'usage classification')
+        require(report.summary([row])['complete_with_usage']==int(state=='complete'),'usage rate')
+
+
 def test_decisions():
     cases=[
         (401,'','authentication'),(403,'IP not allowed','ip_denied'),
@@ -192,8 +217,8 @@ def test_connection(tmp):
                 ids=None,repeat=1,timeout=10,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
                 credential='dialog',out=tmp/'interactive',check_model=True)
     jobs,info,digest=audit.suite_plan(a)
-    require(len(jobs)==12 and len(set(m['id'] for m,b in jobs))==12,'bounded, distinct jobs')
-    require(info['output_cap']==49152 and jobs[-1][0]['case']=='P1','budget')
+    require(len(jobs)==10 and len(set(m['request_sha'] for m,b in jobs))==10,'bounded, distinct jobs')
+    require(info['output_cap']==47104 and jobs[-1][0]['case']=='P1','budget')
     a.check_model=False
     require(audit.suite_plan(a)[2]!=digest,'lookup scope bound to plan')
     a.check_model=True
@@ -202,7 +227,7 @@ def test_connection(tmp):
          patch.object(audit,'ask',side_effect=['demo','yes']),patch.object(audit.time,'sleep'), \
          patch.object(audit,'request',return_value=dict(endpoint=endpoint,model='demo',sec=1,status=200,
                      verdict='complete',visible_text='sample')) as send,redirect_stdout(StringIO()) as out:
-        require(audit.interactive(a)==0 and hidden.call_count==1 and send.call_count==9,'single input, unsupported public skipped')
+        require(audit.interactive(a)==0 and hidden.call_count==1 and send.call_count==7,'single input, unsupported public skipped')
         require(secret not in out.getvalue() and all(secret.encode() not in f.read_bytes() for f in a.out.iterdir()),'private run')
         decision=json.loads((a.out/'decision.json').read_text())
         require(decision['model_list_match'] and decision['skipped_stages']==['public'],'scope report')
@@ -233,7 +258,7 @@ def test_start_command(tmp):
          patch.object(audit,'discover',return_value={'models':[model]}) as lookup, \
          patch.object(audit,'request',return_value=received) as send,redirect_stdout(StringIO()) as stdout:
         require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'guided entry')
-        require(send.call_count==12 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
+        require(send.call_count==10 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
         require(secret not in stdout.getvalue() and not any(secret.encode() in f.read_bytes() for f in out.iterdir()),'private output')
         require((out/'report.html').is_file() and (out/'comparison.csv').is_file(),'suite report')
     env=dict(MODEL_AUDIT_ENDPOINT=url,MODEL_AUDIT_MODEL=model)
@@ -245,7 +270,7 @@ def test_start_command(tmp):
     with patch.dict(os.environ,env|dict(MODEL_AUDIT_API_KEY=secret),clear=True),patch.object(sys,'argv',cmd), \
          patch.object(audit,'discover',return_value={'models':['different-model']}), \
          patch.object(audit,'request',side_effect=AssertionError('model mismatch')),redirect_stdout(StringIO()) as out:
-        require(audit.main()==6 and json.loads(out.getvalue())['skipped']==8,'unattended mismatch')
+        require(audit.main()==6 and json.loads(out.getvalue())['skipped']==6,'unattended mismatch')
 
 
 def test_snapshot(tmp):
@@ -316,6 +341,7 @@ def test_zip64():
 
 def run():
     test_protocol()
+    test_metrics()
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
@@ -330,6 +356,9 @@ def run():
             jobs,_,sig=audit.plan(a)
             require(len(jobs)==n,mode)
             if mode=='quick':require(all(len(b['messages'])==1 and v['input_chars']<100 for v,b in jobs),'quick scope')
+            if mode=='quick':
+                require(jobs[0][1]['messages']==jobs[1][1]['messages'] and len(list(report.compare(
+                    [m|dict(model=a.model,endpoint='mock',verdict='complete') for m,b in jobs])))==1,'quick pair')
             a.endpoint='https://example.invalid/v1/chat/completions'
             require(audit.plan(a)[2]!=sig,'destination')
             a.endpoint=None

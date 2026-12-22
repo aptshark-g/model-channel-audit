@@ -62,7 +62,7 @@ def local():
     return items
 
 def select(stage,model):
-    fixed={'quick':['CALC','ORDER'],'speed':['CALC','ORDER','COPY-64'],'svg':['P1','P2','P3','U1']}
+    fixed={'quick':['CALC'],'speed':['CALC','ORDER','COPY-64'],'svg':['P1','P2','P3','U1']}
     if stage in fixed:return fixed[stage]
     if stage=='protocol' and any(v['stage']=='public'for v in catalog().values()):return [k for k,v in catalog().items()if v['stage']=='public']
     if stage=='recheck':raise ValueError('复核需指定 --ids')
@@ -110,7 +110,7 @@ def plan(a):
             effort=a.effort if a.effort!='auto' else v.get('effort','default')
             if effort not in ('default','high','medium','low'):raise ValueError('无效档位')
             variants=[(mode,msgs,v.get('variant',''))]
-            if a.stage in ('speed','protocol') and not v.get('variant','').endswith(('-S','-J')):
+            if a.stage in ('quick','speed','protocol') and not v.get('variant','').endswith(('-S','-J')):
                 variants=[(x,msgs,x) for x in (['JSON','SSE']if rep%2 else ['SSE','JSON'])]
                 v['pair']=case
             if a.stage=='dialog':
@@ -261,6 +261,7 @@ def suite_plan(a):
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
     jobs=[]
     skipped=[]
+    short_cases={}
     for stage in stages:
         if stage=='public' and not any(model_match(a.model,v['public_model']) for v in catalog().values()):
             skipped.append(stage)
@@ -270,6 +271,13 @@ def suite_plan(a):
         opts.ids='P1' if stage=='svg' else None
         batch,_,_=plan(opts)
         for meta,body in batch:
+            if stage in ('quick','speed'):
+                key=meta['request_sha']
+                if key in short_cases:
+                    short_cases[key]['covered_stages'].append(stage)
+                    continue
+                meta['covered_stages']=[stage]
+                short_cases[key]=meta
             meta['id']=f"{len(jobs)+1:03d}-{stage}-{meta['case']}"
             jobs.append((meta,body))
     if not jobs:raise ValueError('没有同型号内置对照，未发送测试。请单独选择其他阶段。')

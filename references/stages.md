@@ -2,7 +2,7 @@
 
 | 阶段 | 默认范围 | 看什么 |
 |---|---|---|
-| quick | 两笔，短心算 JSON 和倒序 SSE，每笔上限 1024 | 鉴权、可用、有效正文、结束事件和短题正确性。不能比较这两题的协议速度 |
+| quick | 两笔，同一道心算分别用 JSON 和 SSE，每笔上限 1024 | 鉴权、可用、有效正文、结束事件和短题正确性。可以对照同题交付耗时，单次结果不能估计稳定性 |
 | speed | 三个固定任务 × 两种协议 | 短题加固定长度抄写。分开看首字、停顿、总耗时和正确交付。不同轮交替协议顺序 |
 | public | 默认内置同型号对局，最多 3 题。指定 --bank 时预览所选题库 | 公开模型原答、标准答案、实答差异，标出型号和参数可比性 |
 | svg | P1、P2、P3 鹈鹕，U1 火烈鸟 | 默认上限 16384。静态合法性和人工视觉核对 |
@@ -67,7 +67,7 @@ python3 -B "$S/scripts/audit.py" models --endpoint "$URL" --credential dialog
 python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,public,svg --credential dialog
 ```
 
-三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认仅 quick。组合命令按列出的先后顺序运行，各阶段不重复，最多 2 笔 quick、6 笔 speed、3 笔同型号 public 和 1 笔 SVG 鹈鹕 P1。没有同型号样本时仅跳过 public。独立 svg 阶段仍为四笔。组合使用一次凭证，首个异常沿用停止规则。
+三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认仅 quick。组合命令按列出的先后顺序运行，各阶段不重复，最多 2 笔 quick、6 笔 speed、3 笔同型号 public 和 1 笔 SVG 鹈鹕 P1。没有同型号样本时仅跳过 public。独立 svg 阶段仍为四笔。quick 和 speed 仅在组合内按完整请求哈希复用，四项合计最多 10 笔推理。单独指定重复采样时保留所有轮次。组合使用一次凭证，首个异常沿用停止规则。
 
 只接受 HTTPS。站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时仅把末尾 /chat/completions 换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
 

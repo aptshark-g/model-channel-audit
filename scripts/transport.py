@@ -26,10 +26,13 @@ class Capture:
     def __init__(self, stream):
         self.stream=stream
         self.r=dict(done=False if stream else None,frames=0,data_frames=0,heartbeats=0,
-                    reason_frames=0,invalid=0,usage=False,usage_frames=0,first=None,last=None)
+                    reason_frames=0,invalid=0,usage=False,usage_frames=0,first=None,last=None,
+                    first_reason=None,terminal_at=None,terminal_count=0)
         self.parts=[]
         self.times=[]
         self.pending=[]
+        self.visible_chars=0
+        self.first_size=0
 
     def feed(self, t, line):
         r=self.r
@@ -55,12 +58,59 @@ class Capture:
             self.event(self.pending[-1][0],b'\n'.join(x[1] for x in self.pending))
             self.pending=[]
 
+    def terminal(self,t):
+        r=self.r
+        r['terminal_count']+=1
+        if not self.stream or r['done']:
+            r['invalid']+=1
+            return
+        r.update(done=True,terminal_at=t)
+
+    def usage(self,u):
+        if u is None:return
+        r=self.r
+        r['usage_frames']+=1
+        if not isinstance(u,dict):
+            r['usage_malformed']=True
+            return
+        inp=u.get('prompt_tokens_details') or {}
+        out=u.get('completion_tokens_details') or {}
+        if not isinstance(inp,dict) or not isinstance(out,dict):
+            r['usage_malformed']=True
+            inp,out={},{}
+        fields=dict(pt=u.get('prompt_tokens'),ct=u.get('completion_tokens'),total=u.get('total_tokens'),
+                    rt=out.get('reasoning_tokens'),text_tokens=out.get('text_tokens'),
+                    output_tokens=u.get('output_tokens'),cached=inp.get('cached_tokens'),cache_write=inp.get('cache_write_tokens'))
+        for k,v in fields.items():
+            if v is None:continue
+            if type(v) is int and v>=0:r[k]=v
+            else:r['usage_malformed']=True
+
+    def text(self,t,text):
+        if not text:return
+        r=self.r
+        self.parts.append(text)
+        r['frames']+=1
+        if not text.strip():return
+        if not self.times:
+            r['first']=t
+            self.first_size=len(text)
+        self.visible_chars+=len(text)
+        self.times.append(t)
+        r['last']=t
+
+    def reason(self,t):
+        self.r['reason_frames']+=1
+        if self.stream and self.r['first_reason'] is None:self.r['first_reason']=t
+
     def event(self,t,line):
         r=self.r
         if line.strip()==b'[DONE]':
-            r['done']=True
+            self.terminal(t)
             return
-        if r['done']:r['invalid']+=1
+        if r['done']:
+            r['invalid']+=1
+            return
         try:
             o=json.loads(line)
             if not isinstance(o,dict):raise ValueError()
@@ -74,28 +124,12 @@ class Capture:
                 if isinstance(err,dict):
                     r['error_code']=str(err.get('code') or err.get('type') or '')
                     r['error_type']=str(err.get('type') or '')
-            u=o.get('usage')
-            if isinstance(u,dict) and u:
-                r['usage_frames']+=1
-                inp=u.get('prompt_tokens_details') or {}
-                out=u.get('completion_tokens_details') or {}
-                fields=dict(pt=u.get('prompt_tokens'),ct=u.get('completion_tokens'),total=u.get('total_tokens'),
-                    rt=out.get('reasoning_tokens'),text_tokens=out.get('text_tokens'),
-                    output_tokens=u.get('output_tokens'),cached=inp.get('cached_tokens'),cache_write=inp.get('cache_write_tokens'))
-                for k,v in fields.items():
-                    if type(v) is int and v>=0:r[k]=v
-                r['usage']=True
+            self.usage(o.get('usage'))
             c=(o.get('choices') or [{}])[0]
             delta=c.get('delta') or c.get('message') or {}
-            if delta.get('reasoning_content') or delta.get('reasoning'):r['reason_frames']+=1
+            if delta.get('reasoning_content') or delta.get('reasoning'):self.reason(t)
             if c.get('finish_reason'):r['finish']=str(c['finish_reason'])
-            text=visible(delta)
-            if text:
-                if not self.parts:r['first']=t
-                self.parts.append(text)
-                self.times.append(t)
-                r['frames']+=1
-                r['last']=t
+            self.text(t,visible(delta))
         except (ValueError,TypeError,IndexError,KeyError,AttributeError):
             r['invalid']+=1
 
@@ -105,11 +139,23 @@ class Capture:
         text=''.join(self.parts)
         if not self.stream:r['first']=r['last']=None
         r.update(visible=bool(text.strip()),chars=len(text),text_sha=sha(text),visible_text=text)
+        r['usage_state']=usage_state(r)
+        r['usage']=r['usage_state']=='complete'
         if len(self.times)>1:
             r['max_gap']=round(max(b-a for a,b in zip(self.times,self.times[1:])),4)
-            r['postfirst_chars']=len(text)-len(self.parts[0])
+            r['postfirst_chars']=self.visible_chars-self.first_size
             r['gaps_5s']=sum(b-a>=5 for a,b in zip(self.times,self.times[1:]))
         return r
+
+def usage_state(r):
+    keys=('pt','ct','total','rt','text_tokens','output_tokens','cached','cache_write')
+    if not r.get('usage_frames') and not any(k in r for k in keys):return 'missing'
+    if r.get('usage_malformed') or not any(k in r for k in keys):return 'invalid'
+    if 'pt' not in r or 'ct' not in r:return 'partial'
+    if r.get('total',r['pt']+r['ct'])!=r['pt']+r['ct']:return 'inconsistent'
+    if r.get('visible') and r['ct']==0 or r.get('rt',0)>r['ct']:return 'inconsistent'
+    return 'complete'
+
 
 def classify(r):
     st=r.get('status')

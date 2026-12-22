@@ -43,6 +43,10 @@ def diagnose(row):
     if state == 'complete':
         if row.get('grade') == 'wrong':
             return result('answer_mismatch','已交付，答案不符','按原题和评分规则核对实答。','continue')
+        if row.get('usage_state') in ('invalid','partial','inconsistent'):
+            state=row['usage_state']
+            cause={'invalid':'用量字段无效','partial':'用量缺少输入或输出分项','inconsistent':'用量数值矛盾'}[state]
+            return result('usage_'+state,cause,'检查终帧和数值类型，保留原值，不能据此推算账单。','continue')
         if row.get('usage') is False:
             return result('usage_missing','已交付，缺少用量','核查终帧和用量选项，缺失不能计零。','continue')
         return result('delivered','已完整交付','另行核对答案及用量。','continue')
@@ -111,6 +115,8 @@ def diagnose(row):
                       '接口返回错误','保留状态和错误码，核查协议与访问配置。')
     if state in ('length_partial','length_empty') or row.get('finish')=='length':
         return result('length_limit','达到输出上限，未完整交付','核对上限和推理分项，只有获准才能提高预算复验。','inspect')
+    if row.get('terminal_count',0)>1:
+        return result('duplicate_terminal','收到重复结束标记','检查代理是否重复追加结束事件。','inspect')
     if state in ('missing_done','protocol'):
         return result('stream_incomplete' if state=='missing_done' else 'protocol',
                       '缺少流结束标记' if state=='missing_done' else '响应协议异常',
