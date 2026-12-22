@@ -113,8 +113,8 @@ def diagnose(row):
             return result('upstream_'+str(status),why,'暂停本批，按请求 ID 核对网关和上游日志。')
         return result('inband_error' if state=='inband_error' else 'request_failed',
                       '接口返回错误','保留状态和错误码，核查协议与访问配置。')
-    if state in ('length_partial','length_empty') or row.get('finish')=='length':
-        return result('length_limit','达到输出上限，未完整交付','核对上限和推理分项，只有获准才能提高预算复验。','inspect')
+    if (state in ('length_partial','length_empty') or row.get('finish')=='length') and row.get('terminal_count',0)<=1:
+        return result('length_limit','达到输出上限，未完整交付','核对上限和推理分项，只有获准才能提高预算复验。','continue_item')
     if row.get('terminal_count',0)>1:
         return result('duplicate_terminal','收到重复结束标记','检查代理是否重复追加结束事件。','inspect')
     if state=='missing_terminal':

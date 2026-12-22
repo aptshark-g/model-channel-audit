@@ -272,8 +272,15 @@ def test_connection(tmp):
                 ids=None,repeat=1,timeout=10,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
                 credential='dialog',out=tmp/'interactive',check_model=True)
     jobs,info,digest=audit.suite_plan(a)
-    require(len(jobs)==10 and len(set(m['request_sha'] for m,b in jobs))==10,'bounded, distinct jobs')
-    require(info['output_cap']==47104 and jobs[-1][0]['case']=='P1','budget')
+    require(len(jobs)==13 and len(set(m['request_sha'] for m,b in jobs))==11,'bounded, distinct jobs')
+    require(info['output_cap']==96256 and [m['case'] for m,b in jobs[-4:]]==['P1','P2','P3','U1'],'budget')
+    a.speed_repeat=2
+    a.extra_svg=True
+    expanded,_,_=audit.suite_plan(a)
+    require([m['case'] for m,b in expanded[-2:]]==['D1','D2'],'drawing variety')
+    require([m['mode'] for m,b in expanded if m['case']=='CALC']==['JSON','SSE','SSE','JSON'],'counterbalance')
+    a.speed_repeat=1
+    a.extra_svg=False
     a.check_model=False
     require(audit.suite_plan(a)[2]!=digest,'lookup scope bound to plan')
     a.check_model=True
@@ -282,7 +289,7 @@ def test_connection(tmp):
          patch.object(audit,'ask',side_effect=['demo','yes']),patch.object(audit.time,'sleep'), \
          patch.object(audit,'request',return_value=dict(endpoint=endpoint,model='demo',sec=1,status=200,
                      verdict='complete',visible_text='sample')) as send,redirect_stdout(StringIO()) as out:
-        require(audit.interactive(a)==0 and hidden.call_count==1 and send.call_count==7,'single input, unsupported public skipped')
+        require(audit.interactive(a)==0 and hidden.call_count==1 and send.call_count==10,'single input, unsupported public skipped')
         require(secret not in out.getvalue() and all(secret.encode() not in f.read_bytes() for f in a.out.iterdir()),'private run')
         decision=json.loads((a.out/'decision.json').read_text())
         require(decision['model_list_match'] and decision['skipped_stages']==['public'],'scope report')
@@ -306,16 +313,28 @@ def test_start_command(tmp):
     out=tmp/'guided'
     def local_input(kind,label,choices=(),window=False):
         return {'address':'https://example.invalid','select':model,'confirm':'yes'}[kind]
-    args=['audit.py','start','--credential','dialog','--stages','quick,speed,public,svg','--out',str(out)]
+    args=['audit.py','start','--credential','dialog','--out',str(out)]
     received=dict(endpoint=url,model=model,status=200,sec=1,verdict='complete',visible_text='example')
     with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),patch.object(audit,'ask',side_effect=local_input), \
          patch.object(audit,'dialog',return_value=secret) as hidden,patch.object(audit.time,'sleep'), \
          patch.object(audit,'discover',return_value={'models':[model]}) as lookup, \
          patch.object(audit,'request',return_value=received) as send,redirect_stdout(StringIO()) as stdout:
         require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'guided entry')
-        require(send.call_count==10 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
+        require(send.call_count==13 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
         require(secret not in stdout.getvalue() and not any(secret.encode() in f.read_bytes() for f in out.iterdir()),'private output')
         require((out/'report.html').is_file() and (out/'comparison.csv').is_file(),'suite report')
+    require(json.loads((out/'catalogue.json').read_text())['models']==[model],'catalogue')
+    args=['audit.py','start','--model',model+',demo','--stages','public','--endpoint',url,
+          '--out',str(tmp/'multi'),'--credential','dialog']
+    truncated=received|dict(verdict='length_partial',finish='length')
+    with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),patch.object(audit,'ask',return_value='yes'), \
+         patch.object(audit,'dialog',return_value=secret) as hidden,patch.object(audit.time,'sleep'), \
+         patch.object(audit,'discover',return_value={'models':[model,'demo']}) as lookup, \
+         patch.object(audit,'request',side_effect=[truncated]+[received]*5) as send,redirect_stdout(StringIO()):
+        require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'one authorization')
+        bodies=[c.args[1] for c in send.call_args_list]
+        require([b['model'] for b in bodies]==[model]*3+['demo']*3,'continue after length')
+        require([b['messages'] for b in bodies[:3]]==[b['messages'] for b in bodies[3:]],'same controls')
     env=dict(MODEL_AUDIT_ENDPOINT=url,MODEL_AUDIT_MODEL=model)
     base=['audit.py','plan','suite','--stages','quick,speed','--check-model']
     with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',base),redirect_stdout(StringIO()) as plan:
@@ -343,7 +362,7 @@ def test_connection_import(tmp):
         try:connect.parse_connection(bad,expected=target)
         except connect.CredentialError as err:require(token not in str(err),'secret reflected')
         else:raise AssertionError('invalid connection')
-    args=['audit.py','start','--credential','dialog','--connection','--api','anthropic','--out',str(tmp/'import')]
+    args=['audit.py','start','--credential','dialog','--connection','--stages','quick','--api','anthropic','--out',str(tmp/'import')]
     with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),patch.object(audit,'dialog',return_value=raw), \
          patch.object(audit,'ask',side_effect=['no','yes','demo','yes']),patch.object(audit.time,'sleep'), \
          patch.object(audit,'discover',return_value={'models':['demo']}) as lookup, \

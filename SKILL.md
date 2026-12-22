@@ -17,7 +17,7 @@ description: Use 35 bundled offline Kaggle samples or an explicit local bank to 
 ## 按任务选择执行方式
 
 - 仅预览用 plan。只查型号用 models。用户明确批准了阶段和预算且具备受保护的凭证输入时，直接 plan 后按相同参数和计划摘要执行 live，无需弹窗。计划和实测是否包含一次目录 GET 必须一致，只有获准才加 --check-model。
-- 本机需要选型号或确认预算时用 start。它会先查目录，再由用户确认计费计划。仅在确实缺少凭证且需要桌面窗口时使用 --credential dialog。只要求基础连通时仅用 quick，不自动扩大测试。
+- 本机需要选型号或确认预算时用 start。常规审查默认展示四阶段预算，每型号最多 13 笔，含全部四张 SVG。多型号 --model A,B 使用首型号题目作共用对照，先确认参考型号和总预算。它会先查目录，再由用户确认计费计划。仅在确实缺少凭证且需要桌面窗口时使用 --credential dialog。只要求基础连通时仅用 quick，不自动扩大测试。
 - 已取得完整连接上下文时直接传给运行器，勿加 --connection。仅当用户要在本机粘贴整段 New API 连接时使用 start --connection。没有桌面时用本机交互终端隐藏输入。若宿主无法安全传入 Key，明确说明这个限制，不要要求用户把 Key 重发到聊天里。
 
 ```sh
@@ -26,7 +26,7 @@ python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL"
 # 仅在已批准、运行器已安全绑定凭证时执行。DIGEST 来自上面的预览。
 python3 -B "$S/scripts/audit.py" live quick --endpoint "$URL" --model "$MODEL" --send "$DIGEST" --out "$OUT"
 # 如果需要本机引导，单独使用这一条，保留已知参数。勿重复执行相同测试。
-python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL" --stages quick
+python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 ```
 
 指定型号未列出时停止，不能自动选择相似型号。目录不支持时交互入口允许手动指定已知 ID 并确认。目录可见不保证实际可调用。

@@ -25,9 +25,9 @@ Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感�
 
 ## 需要桌面引导时
 
-> 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和一张鹈鹕 SVG 的预算。完成后给我对照报告。
+> 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和四张 SVG 的预算。完成后给我对照报告。
 
-桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认运行同题 JSON 和 SSE 两笔 quick，可用 --stages quick,speed,public,svg 明确选择组合测试。快测和测速会复用重复的请求，四项最多共 10 笔推理。可用 --api anthropic 或 --api responses 选择原生接口。
+桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认展示 quick、speed、public、svg 四阶段预算，确认后按计划执行。每型号最多 13 笔，含四张 SVG。只做两笔快测须指定 --stages quick。多型号用 --model A,B，默认采用首型号的同一组公开命中题。见[分层与证据](references/sources.md#分层和证据)。可用 --api anthropic 或 --api responses 选择原生接口。
 
 ```sh
 python3 -B "$S/scripts/audit.py" start
@@ -39,7 +39,7 @@ start 先向同一地址发一次模型目录请求，用户确认前不会发�
 
 ## 从 New API 导入连接
 
-让 Agent 运行以下入口，用户在本机隐藏窗口中粘贴完整连接 JSON。不要把连接字符串发给 Agent。默认同题快测两次，可按需追加 --stages quick,speed,public,svg。
+让 Agent 运行以下入口，用户在本机隐藏窗口中粘贴完整连接 JSON。不要把连接字符串发给 Agent。默认展示四阶段预算。仅测试连通请加 --stages quick。
 
 ```sh
 python3 -B "$S/scripts/audit.py" start --connection --credential dialog

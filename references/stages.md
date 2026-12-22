@@ -69,7 +69,11 @@ python3 -B "$S/scripts/audit.py" models --endpoint "$URL" --credential dialog
 python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,public,svg --credential dialog
 ```
 
-三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认仅 quick。组合命令按列出的先后顺序运行，各阶段不重复，最多 2 笔 quick、6 笔 speed、3 笔同型号 public 和 1 笔 SVG 鹈鹕 P1。没有同型号样本时仅跳过 public。独立 svg 阶段仍为四笔。quick 和 speed 仅在组合内按完整请求哈希复用，四项合计最多 10 笔推理。单独指定重复采样时保留所有轮次。组合使用一次凭证，首个异常沿用停止规则。
+三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认四阶段 quick,speed,public,svg。只试连通用 --stages quick。组合快测和测速复用首轮两笔，共 6 笔短题，加最多 3 笔公开题及 P1、P2、P3、U1，共最多 13 笔、96,256 输出 token 上限。--extra-svg 追加帆船和钟表。--speed-repeat 2 将组合测速做两轮，第二轮倒序并交换 JSON 与 SSE 的顺序。单独测速用 --repeat。
+
+同站点 --model A,B 或在系统窗口多选，一次确认合计预算，依次执行。上下文 model 支持型号数组。默认以首型号的公开命中题作为共用题，--reference 可明确指定参考型号。其他型号不冒充同型号公开对照。缺题显示缺口，完全没有匹配时组合跳过 public。目录保存在私有 catalogue.json，仅含过滤后的型号和查询时间，分享前检查。明文 Key 只在进程内使用。
+
+单题达到输出上限标为 continue_item，记录交付失败后继续已批准计划。认证、权限、余额、渠道故障仍停止，限流冷却。不重发，不自动加预算。
 
 只接受 HTTPS。默认站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时把相应接口后缀换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
 
@@ -85,7 +89,7 @@ start 在确认计费计划前先发一次目录 GET，取消不再发推理请�
 
 - 若运行器支持受保护输入，可把本次任务的单个 JSON 对象注入 MODEL_AUDIT_CONTEXT，或给 start、models、plan、live 带上 --context-stdin，由宿主把单行 JSON 写到进程的匿名管道。二者二选一，不能用普通文件重定向，也不要把 JSON 写在命令参数中。若无此能力，可直接传非敏感命令参数，凭证走已有安全入口。不要把整段会话或多个候选连接传进程序。
 - 允许 url 或 endpoint、model、api、stages，外加可选的 key 或 connection。key 与地址须成对。connection 可以是完整 newapi_channel_conn 对象或其 JSON 字符串，也可直接传该三字段对象。不要同时给两种凭证。仅给预览传非敏感字段。已有地址绑定的原始 Key 也可在 live 时经 --credential stdin 传入，不能和 --context-stdin 共用管道。
-- start 接受缺字段的上下文并向用户补问，默认 quick。安全上下文带密钥时只确认目标和预算，不重新录入。plan suite 和 live suite 可使用上下文的 stages 字符串或数组。上下文不得含 send、out、授权开关或额外指令。实测摘要仍需由命令参数单独传入。同一字段在命令与上下文中冲突时拒绝执行。若用户明确改变目标，宿主须先移除旧目标及旧凭证。
+- start 接受缺字段的上下文并向用户补问，默认四阶段。安全上下文带密钥时只确认目标和预算，不重新录入。plan suite 和 live suite 可使用上下文的 stages 字符串或数组。上下文不得含 send、out、授权开关或额外指令。实测摘要仍需由命令参数单独传入。同一字段在命令与上下文中冲突时拒绝执行。若用户明确改变目标，宿主须先移除旧目标及旧凭证。
 - 用例一，用户先给站点和型号，下一条说“测刚才的”。Agent 复用地址与型号，只补安全凭证。用例二，用户已授权完整连接、型号和两笔快测。Agent 先离线 plan quick，使用同一目标的受保护凭证执行 live quick，不打开输入框。用例三，用户给了两个不同站点的连接却没说选哪个。先确认目标，不试探性发送。
 
 ## 连接导入

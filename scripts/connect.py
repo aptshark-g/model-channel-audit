@@ -84,11 +84,12 @@ def parse_context(raw):
         if set(obj)-allowed or {'url','endpoint'}<=set(obj):raise ValueError()
         if 'connection' in obj and 'key' in obj:raise ValueError()
         if 'url' in obj:obj['endpoint']=obj.pop('url')
+        if isinstance(obj.get('model'),list):obj['model']=','.join(obj['model'])
         if isinstance(obj.get('stages'),list):obj['stages']=','.join(obj['stages'])
         if isinstance(obj.get('connection'),dict):obj['connection']=json.dumps(obj['connection'])
         if any(not isinstance(v,str) or not v for v in obj.values()):raise ValueError()
         if 'api' in obj and obj['api'] not in ROUTES:raise ValueError()
-        if 'model' in obj and not valid_model(obj['model']):raise ValueError()
+        if 'model' in obj:model_ids(obj['model'])
         if 'key' in obj:
             if 'endpoint' not in obj or '*' in obj['key'] or not re.fullmatch(r'[!-~]{1,4096}',obj['key']):
                 raise ValueError()
@@ -102,12 +103,19 @@ def models_url(endpoint):
     return target.removesuffix(ROUTES[api_for(target)])+'/models'
 
 
+def model_ids(value):
+    models=[v.strip() for v in value.split(',')] if isinstance(value,str) else []
+    if not 1<=len(models)<=12 or len(set(models))!=len(models) or not all(valid_model(v) for v in models):
+        raise ValueError('需要 1–12 个互不重复的完整型号 ID，用英文逗号隔开。')
+    return models
+
+
 def valid_model(value):
     return isinstance(value,str) and MODEL.fullmatch(value) and redact(value)==value and not value.lower().startswith('sk-')
 
 
 def discover(endpoint,token):
-    """GET only. No redirects, cookies, local proxy configuration or saved catalogue."""
+    """GET only. No redirects, cookies, local proxy configuration or raw catalogue persistence."""
     url=urlsplit(models_url(endpoint))
     conn=Connection(url.hostname,url.port,timeout=15,context=ssl.create_default_context())
     conn.metrics={}
@@ -164,9 +172,10 @@ DIALOG='''on run argv
     set labelText to item 2 of argv
     set titleText to "Model Channel Audit"
     if auditMode is "select" then
-        set selectedItems to choose from list (items 3 thru -1 of argv) with title titleText with prompt labelText
+        set selectedItems to choose from list (items 3 thru -1 of argv) with title titleText with prompt labelText with multiple selections allowed
         if selectedItems is false then return ""
-        return item 1 of selectedItems
+        set AppleScript's text item delimiters to ","
+        return selectedItems as text
     end if
     if auditMode is "confirm" then
         display dialog labelText with title titleText buttons {"Cancel", "Run"} default button "Cancel" cancel button "Cancel"
@@ -201,7 +210,7 @@ def dialog(kind,label,choices=()):
                 if kind=='confirm':
                     value='yes' if messagebox.askyesno('Model Channel Audit',label,parent=root,default='no') else ''
                 else:
-                    if choices:label+='\n'+'\n'.join(choices[:12])+'\n输入完整型号 ID'
+                    if choices:label+='\n'+'\n'.join(choices[:12])+'\n输入完整型号 ID，多项用英文逗号隔开'
                     value=simpledialog.askstring('Model Channel Audit',label,parent=root,
                                                  show='*' if kind=='secret' else '',initialvalue='')
             finally:root.destroy()

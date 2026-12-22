@@ -15,7 +15,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from datetime import datetime
-from connect import (parse_context,parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
+from connect import (model_ids,parse_context,parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
                      CredentialError,Cancelled,SOURCES)
 import xml.etree.ElementTree as ET
 
@@ -60,6 +60,8 @@ def local():
     for i in range(1,4):
         add('P'+str(i),'SVG','Generate an SVG of a pelican riding a bicycle','','SSE','https://tihu.app/rules/')
     add('U1','SVG','Generate an SVG of a flamingo riding a unicycle. Output only the SVG code.','','SSE','https://habr.com/ru/articles/1102976/')
+    add('D1','SVG','Draw a red sailboat reflected in a lake at sunset. Output only SVG.','','SSE')
+    add('D2','SVG','Draw an analog clock showing 10:10 with twelve distinct hour marks. Output only SVG.','','SSE')
     return items
 
 def select(stage,model):
@@ -77,6 +79,9 @@ def plan(a):
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
         lib['COPY-64']=dict(task='固定抄写',target=text,mode='SSE',evidence='本地合成输出速度题')
     chosen=a.ids.split(',') if a.ids else select(a.stage,a.model)
+    if a.stage=='svg' and getattr(a,'extra_svg',False):
+        if a.ids:raise ValueError('额外绘图不可与自选题混用')
+        chosen+=['D1','D2']
     sampling=None
     descriptions={}
     if a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False)):
@@ -104,9 +109,9 @@ def plan(a):
     for name in chosen:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',name):raise ValueError('无效题号')
     for rep in range(1,a.repeat+1):
-        for case in chosen:
+        for case in (reversed(chosen) if a.stage=='speed' and rep%2==0 else chosen):
             v=lib[case].copy()
-            if a.ids and a.stage!='recheck' and case not in select(a.stage,a.model):raise ValueError('题号不属于指定阶段')
+            if a.ids and a.stage!='recheck' and case not in (list(lib) if a.stage=='svg' else select(a.stage,a.model)):raise ValueError('题号不属于指定阶段')
             if v.get('mode')=='native':raise ValueError('原生协议旧样本仅供离线参考')
             msgs=[dict(role='user',content='逐字复制以下单行，不要引号和解释。\n'+v['target'])] if case=='COPY-64' else messages(v)
             mode=v.get('mode','SSE') if a.mode=='auto' else a.mode
@@ -206,7 +211,7 @@ def grade(r,body):
 def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
-        print(v['id'],v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+        print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
     if info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
@@ -304,8 +309,32 @@ def task_context(a):
     return secret
 
 
+DEFAULT_STAGES='quick,speed,public,svg'
+
+
 def suite_plan(a):
-    if not valid_model(a.model):raise ValueError('请指定完整的模型 ID')
+    models=model_ids(a.model)
+    if not a.stages:a.stages=DEFAULT_STAGES
+    if len(models)==1:
+        a.model=models[0]
+        return single_suite(a)
+    jobs=[]
+    anchor=getattr(a,'reference',None) or models[0]
+    for index,model in enumerate(models,1):
+        opts=argparse.Namespace(**vars(a))
+        opts.model=model
+        opts.reference=anchor
+        batch,info,_=single_suite(opts)
+        for meta,body in batch:
+            meta['id']=f"m{index}-{meta['id']}"
+            jobs.append((meta,body))
+    if len(jobs)>100:raise ValueError('多型号合计超过 100 笔，请拆批')
+    info.update(model=','.join(models),models=models,items=[m for m,_ in jobs],attempts=len(jobs),
+                input_bytes=sum(m['bytes_in'] for m,b in jobs),output_cap=sum(m['cap'] for m,b in jobs))
+    return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
+
+
+def single_suite(a):
     stages=stages_for_suite(a.stages)
     if a.ids is not None or a.cap is not None or a.repeat!=1 or a.mode!='auto' or BANK:
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
@@ -320,25 +349,30 @@ def suite_plan(a):
             continue
         opts=argparse.Namespace(**vars(a))
         opts.stage=stage
-        opts.ids='P1' if stage=='svg' else None
+        opts.ids=None
+        if stage=='speed':opts.repeat=getattr(a,'speed_repeat',1)
         batch,part,_=plan(opts)
         if stage=="public":sampling=part.get("sampling")
         for meta,body in batch:
             if stage in ('quick','speed'):
-                key=meta['request_sha']
+                key=(meta['request_sha'],meta['repeat'])
                 if key in short_cases:
                     short_cases[key]['covered_stages'].append(stage)
                     continue
                 meta['covered_stages']=[stage]
                 short_cases[key]=meta
+            meta['requested_model']=a.model
             meta['id']=f"{len(jobs)+1:03d}-{stage}-{meta['case']}"
             jobs.append((meta,body))
     if not jobs:raise ValueError('没有同型号内置对照，未发送测试。请单独选择其他阶段。')
     info=dict(endpoint=a.endpoint,model=a.model,stage='suite',stages=stages,skipped_stages=skipped,
               timeout=a.timeout,interval=a.interval,attempts=len(jobs),items=[m for m,_ in jobs],
               input_bytes=sum(m['bytes_in'] for m,_ in jobs),output_cap=sum(m['cap'] for m,_ in jobs))
+    if len(jobs)>100:raise ValueError('单批超过 100 笔，请拆批')
     if sampling:info['sampling']=sampling
-    if a.check_model:info['catalog']=models_url(a.endpoint)
+    if a.check_model:
+        if not a.endpoint:raise ValueError('核对型号需要目标地址')
+        info['catalog']=models_url(a.endpoint)
     return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
 
 
@@ -356,7 +390,7 @@ def catalogue(endpoint,token,model=None,count=0,manual=False):
         if manual and data['reason']=='catalog_unsupported':return None
         code=4 if data.get('action')=='cooldown' else 6
         return early_stop(data.pop('reason'),data.pop('next_step'),code,count,phase='models',**data)
-    if model and model not in data['models']:
+    if model and not set(model_ids(model))<=set(data['models']):
         return early_stop('model_not_listed','目录未列出指定型号。核对完整 ID、权限与渠道映射，未尝试其他型号。',
                           6,count,phase='models',available=len(data['models']),
                           candidates=difflib.get_close_matches(model,data['models'],n=4,cutoff=.65))
@@ -369,7 +403,9 @@ def live(a,jobs,info,digest,context_key=None):
     try:secret=context_key or credential(a.credential,a.endpoint)
     except CredentialError as exc:return early_stop('credential_required',str(exc),5,len(jobs))
     if info.get('catalog'):
+        a.catalog_at=datetime.now().astimezone().isoformat()
         result=catalogue(a.endpoint,secret,a.model,len(jobs))
+        a.catalog_result=result
         if isinstance(result,int):return result
     return execute(a,jobs,info,secret)
 
@@ -401,7 +437,7 @@ def interactive(a,context_key=None):
         if os.environ.get('MODEL_AUDIT_API_KEY') or a.credential=='env':
             raise CredentialError('注入凭证必须同时绑定目标地址。')
         a.endpoint=normalize(ask('address','只填写 HTTPS API 地址，请勿在此输入 Key。',window=window),getattr(a,'api',None))
-    if a.model and not valid_model(a.model):raise ValueError('型号无效')
+    if a.model:model_ids(a.model)
     stages_for_suite(a.stages)
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     if a.credential=='auto' and window and 'MODEL_AUDIT_API_KEY' not in os.environ:
@@ -414,23 +450,28 @@ def interactive(a,context_key=None):
         a.endpoint,secret=import_connection(a,window)
     else:
         secret=credential(a.credential,a.endpoint)
+    a.catalog_at=datetime.now().astimezone().isoformat()
     models=catalogue(a.endpoint,secret,a.model,manual=True)
+    a.catalog_result=models
     if isinstance(models,int):return models
     if models is None:
         a.check_model=False
         print('该接口不支持模型目录，型号未核验。')
         if not a.model:
             a.model=ask('model','模型目录不可用，仅填写已经确认的完整模型 ID。不确定请取消。',window=window)
-            if not valid_model(a.model):raise ValueError('型号无效')
+            model_ids(a.model)
     elif not a.model:
         a.model=ask('select','从该地址的目录选择测试型号',models,window)
-        if a.model not in models:return early_stop('model_not_listed','所选型号不在目录中，已停止。',6)
+        if not set(model_ids(a.model))<=set(models):return early_stop('model_not_listed','所选型号不在目录中，已停止。',6)
     if secret in a.model or secret in a.endpoint:raise CredentialError('凭证与目标信息重叠。')
     jobs,info,digest=suite_plan(a)
     explain(jobs,info,digest)
     label=(f"目标 {a.endpoint}\n型号 {a.model}\n执行 "+', '.join(dict.fromkeys(m['stage'] for m,_ in jobs))+
            f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
            "\n服务方可能收费。确认运行？终端请键入 yes。")
+    if info.get('sampling'):
+        dist=info['sampling']
+        label+=f"\n公共参考 {dist['anchor']}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
     if models is None:label='模型目录不可用，以下指定型号未经核验。\n'+label
     if info['skipped_stages']:label='已跳过缺少同型号题的 public。\n'+label
     if ask('confirm',label,window=window)!='yes':raise Cancelled()
@@ -441,6 +482,9 @@ def execute(a,jobs,info,secret):
     if secret in json.dumps(jobs,ensure_ascii=False) or secret in json.dumps(info,ensure_ascii=False):
         return early_stop('credential_required','凭证与计划内容重叠，拒绝发送或写出。',5,len(jobs))
     out=newdir(a.out)
+    if getattr(a,'catalog_result',None):
+        names=[name for name in a.catalog_result if valid_model(name) and secret not in name]
+        (out/'catalogue.json').write_text(json.dumps(dict(at=a.catalog_at,models=names),ensure_ascii=False))
     (out/'plan.json').write_text(json.dumps(info,ensure_ascii=False,indent=2))
     rows=[]
     pending_control=False
@@ -461,6 +505,7 @@ def execute(a,jobs,info,secret):
             finally:
                 if hasattr(signal,'SIGALRM'):signal.alarm(0)
             r=meta|data
+            r['model']=body['model']
             try:grade(r,body)
             except (KeyError,IndexError,TypeError,StopIteration,ValueError):
                 r.update(grade='review',notes='自动判分缺少依据')
@@ -542,6 +587,8 @@ def main():
         sub.choices[command].add_argument('--context-stdin',action='store_true',help='接收运行器通过安全管道传入的单条任务 JSON')
     for name in ('start','plan','live'):
         cmd=sub.choices[name]
+        cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
+        cmd.add_argument('--extra-svg',action='store_true')
         cmd.add_argument('--reference')
         cmd.add_argument('--baseline')
         cmd.add_argument('--sample',type=int,default=3)
@@ -566,9 +613,11 @@ def main():
         if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
+        if a.stage=='suite' and a.stages is None:a.stages=DEFAULT_STAGES
+        if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
+        if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')
         if a.cmd=='start':
             if not a.out:a.out=Path.home()/'model-audits'/datetime.now().strftime('run-%Y%m%d-%H%M%S-%f')
-            if a.stages is None:a.stages='quick'
             return interactive(a,context_key)
         if not a.model:raise ValueError('需要准确型号，可先用 models 查询或通过 start 选择')
         if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('suite 必须明确指定 --stages，其他阶段请勿传该参数')
