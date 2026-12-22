@@ -47,7 +47,7 @@ def derive(x):
     if r.get('task') in ('Word Art',four.TASK) and r.get('target') and r.get('public_answer'):
         t=r['target'].upper()
         ans=r['public_answer'].strip().upper()
-        r['public_exact']=t==ans
+        r['public_exact']=ans in {str(n) for n in (r.get('gold_columns') or [t])}
         r['same_answer']=r.get('answer','').strip().upper()==ans if r['verdict']=='complete' and r.get('answer') else None
         r['difference']='未完整交付' if r['verdict']!='complete' else '待核分' if r.get('grade') not in ('correct','wrong') else ('公开命中' if r['public_exact'] else '公开未逐字命中')+' / '+('实测命中' if r['grade']=='correct' else '实测未命中')
     if r.get('stage') in ('history','roles') and r.get('variant') in ('N','M'):r['reference_scope']='输入格式有变化，仅作内部配对'
@@ -187,7 +187,7 @@ def write(out,rows,title):
               if r.get('png') else html.escape(r['render']))
         cards.append(f'<figure>{body}<figcaption>{label}</figcaption></figure>')
     gallery='<div class="gallery">'+''.join(cards)+'</div>' if cards else '无绘图任务。'
-    keys=['endpoint','model','cohort','executor','bank_sha','api','mode','cap','timeout_s','effort','repeat_count']
+    keys=['endpoint','model','cohort','panel','answer_rule','executor','bank_sha','api','mode','cap','timeout_s','effort','repeat_count']
     for r in rows:
         if not r.get('executor') or not r.get('bank_sha'):
             r['cohort']=str(r.get('cohort') or '')+' / '+str(r.get('batch') or '版本未核验')
@@ -231,13 +231,13 @@ def write(out,rows,title):
     csvfile(out/'by-task.csv',groups)
     csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
     csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
-    csvfile(out/'conditions.csv',[r for r in rows if r.get('public_step_s')],
-            'id model case reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
+    csvfile(out/'conditions.csv',[r for r in rows if r.get('public_step_s') or r.get('panel')=='verify-art'],
+            'id model case panel answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
     csvfile(out/'comparison.csv',rows,'id model task source_id panel stratum ref_hits ref_n ref_rate baseline_model baseline_hits baseline_n baseline_rate peer_count reference_rule rate_gap difficulty_proxy target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
     diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',flags='核查项',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
-    quality=dict(model='型号',api='接口',mode='传输',cap='上限',timeout_s='超时秒',scoring_status='客观题判分',scorable='可评分',accuracy_pct='有效答案正确率 %',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
+    quality=dict(model='型号',panel='题集',answer_rule='判分',api='接口',mode='传输',cap='上限',timeout_s='超时秒',scoring_status='客观题判分',scorable='可评分',accuracy_pct='有效答案正确率 %',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
                  objective_hits='命中',pending_review='待核',delivered_accuracy_pct='交付后命中 %',e2e_pct='端到端命中 %',
                  core_n='核心观测',retention_pct='核心保留 %',unknown='回执未知')
     catalogue=''

@@ -19,7 +19,7 @@ def hash_file(p):
 def versions(bank=None,evidence=None):
     from release import FILES
     code={name:hash_file(ROOT/name) for name in FILES if name.startswith('scripts/') or name.endswith(('.html','.md'))}
-    files=([bank/'catalog.json',bank/'messages.zip',bank/'long-rubrics.json'] if bank else [ROOT/'assets/kaggle-public.json',ROOT/'assets/kaggle-four.json',ROOT/'assets/kaggle-observations.json'])
+    files=([bank/'catalog.json',bank/'messages.zip',bank/'long-rubrics.json'] if bank else [ROOT/'assets/kaggle-public.json',ROOT/'assets/kaggle-four.json',ROOT/'assets/kaggle-observations.json',ROOT/'assets/kaggle-panels.json'])
     return dict(executor=sha(json.dumps(code,sort_keys=True)),bank={p.name:hash_file(p) for p in files if p.exists()},
                 observations=hash_file(evidence) if evidence else None)
 

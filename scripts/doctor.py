@@ -1,5 +1,6 @@
 """Local preflight. No catalogue request, credential store access or model call."""
 import json
+from collections import Counter
 import os
 import socket
 import ssl
@@ -12,6 +13,7 @@ import checkpoint
 import connect
 import local_input
 import prepare
+import panels
 from transport import ROUTES
 
 PERMISSION_STEP='请 Agent 通过宿主申请本次桌面窗口权限，再运行 doctor --test-dialog。无桌面则请求受保护的单次绑定。拒绝或取消后停止。'
@@ -76,6 +78,7 @@ def run(a,task_context,credential):
         print(json.dumps(data,ensure_ascii=False))
         return code
     try:
+        data['panel_counts']=dict(Counter(v['panel'] for v in panels.load().values()))
         data.update(public_cases=len(prepare.bundled().items),executor=checkpoint.versions()['executor'][:16])
     except (OSError,ValueError,KeyError,RuntimeError):
         return finish(8,'reload_skill','安装不完整或题库校验失败，请重新加载并核对实际安装路径。')

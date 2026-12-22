@@ -6,18 +6,20 @@ import zipfile
 from prepare import bundled
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json','assets/kaggle-four.json','assets/kaggle-observations.json',
-       'references/sources.md','references/stages.md','references/metrics.md',
-       *['scripts/'+s+'.py'for s in ('audit','doctor','local_input','four','visual','checkpoint','selection','prepare','compare','report','transport','connect','diagnosis','verify','release')]]
+FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json','assets/kaggle-four.json','assets/kaggle-observations.json','assets/kaggle-panels.json',
+       'references/sources.md','references/validation.md','references/stages.md','references/metrics.md',
+       *['scripts/'+s+'.py'for s in ('audit','panels','panel_inventory','doctor','local_input','four','visual','checkpoint','selection','prepare','compare','report','transport','connect','diagnosis','verify','release')]]
 def bundle(target):
     out=Path(target).expanduser().resolve()
     if out==ROOT or ROOT in out.parents or out.suffix.lower()!='.zip':raise ValueError('选择安装目录外的新 ZIP')
     tokens=re.compile(rb'(?i)sk-[a-z0-9_-]{18,}|bearer\s+[a-zA-Z0-9._=-]{18,}|AKIA[0-9A-Z]{16}|/(?:Users|home)/[a-z0-9._-]+/|-----BEGIN [A-Z ]*PRIVATE KEY|https?://\d+\.\d+\.\d+\.\d+')
+    import panels
+    panels.load()
     bundled()
     files={}
     for name in FILES:
         p=ROOT/name
-        if p.resolve()!=p or not p.is_file() or p.stat().st_size>(1200000 if name=='assets/kaggle-observations.json' else 512000 if name.startswith('assets/kaggle-') else 200000):raise ValueError(name)
+        if p.resolve()!=p or not p.is_file() or p.stat().st_size>(2100000 if name=='assets/kaggle-panels.json' else 1200000 if name=='assets/kaggle-observations.json' else 512000 if name.startswith('assets/kaggle-') else 200000):raise ValueError(name)
         data=p.read_bytes()
         if tokens.search(data):raise ValueError('疑似私有信息 '+name)
         files[name]=data

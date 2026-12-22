@@ -2,6 +2,7 @@
 import argparse
 import doctor
 import selection
+import panels
 import checkpoint
 import four
 import difflib
@@ -95,7 +96,10 @@ def plan(a):
     sampling=None
     descriptions={}
     pairs={}
-    if a.stage=='public' and getattr(a,'paired_models',None):
+    extended=getattr(a,'panel',None) in panels.PANELS
+    if extended:
+        lib,chosen,descriptions,sampling=panels.plan(a)
+    elif a.stage=='public' and getattr(a,'paired_models',None):
         pairs,sampling=selection.paired(lib,a.paired_models,a.sample,a.baseline,a.contrast_only)
         chosen=list(pairs)
     elif a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False) or getattr(a,'evidence',None)):
@@ -146,13 +150,13 @@ def plan(a):
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
                 meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
                 meta.update(descriptions.get(case,{}))
-                if 'public_model' in v:
+                if not extended and 'public_model' in v:
                     meta['reference_scope']='内置同型号公开对局，参数另核' if model_match(a.model,v['public_model']) else '指定题号跨型号参考，不可归因为同型号退化'
                 meta.update(api=api,case=case,id=f'{len(jobs)+1:03d}-{case}',stage=a.stage,repeat=rep,variant=variant,mode=protocol,
                        cap=limit,effort=effort,include_usage='stream_options'in body,nmsg=len(bodymsgs),input_chars=sum(len(m['content']) for m in bodymsgs),
                        payload=sha(json.dumps(bodymsgs,ensure_ascii=False,separators=(',',':'))),request_sha=sha(packed),
                        historical_pt=v.get('pt',v.get('public_pt')) if v.get('variant') not in ('N','M') else v.get('pt'),bytes_in=len(packed))
-                if not BANK and v.get('task')==four.TASK:
+                if not extended and not BANK and v.get('task')==four.TASK:
                     peer=pairs[case][0] if pairs else getattr(a,'baseline',None) or v['peer']
                     meta.update(selection.conditions(v,a.model,limit,a.timeout,peer,
                         'fixed' if getattr(a,'baseline',None) else 'selected_by_outcome'))
@@ -198,7 +202,8 @@ def grade(r,body):
         if not found:
             r.update(grade='review',notes='未按最后一行 Final Answer 格式交付，需复核')
             return
-        r.update(answer=found[1],grade='correct' if found[1]==str(target) else 'wrong')
+        allowed=r.get('gold_columns') or [target]
+        r.update(answer=found[1],grade='correct' if found[1] in {str(v) for v in allowed} else 'wrong')
     elif task=='Word Art':
         matches=re.findall(r'"guess"\s*:\s*"([A-Za-z -]+)"',text,re.I)
         if not matches or not target:
@@ -242,6 +247,10 @@ def budget_lines(jobs):
             yield name+' 无同型号有效公开回答'
             continue
         n=m['ref_n']
+        if 'gold_columns' in m:
+            yield (f"{name} {m['answer_rule']}，合法列随机命中 {m['random_legal_pct']}%，"
+                   f"输出 P50/P90 {m['ref_output_p50']}/{m['ref_output_p90']}，"
+                   f"对照 {m.get('baseline_model') or '无'}，命中率差 {m.get('rate_gap') if m.get('rate_gap') is not None else '无'}")
         yield (f"{name} 公开命中 {m['ref_hits']}/{n}，原始 {m['ref_attempts']}，"
                f"输出 {m['ref_output_min']}–{m['ref_output_max']}，上限 {m['cap']} 覆盖 {m['cap_covered']}/{n}，"
                f"耗时 {m['ref_duration_min']}–{m['ref_duration_max']} 秒，超时 {m['timeout_s']} 秒覆盖 {m['time_covered']}/{n}，"
@@ -360,7 +369,10 @@ DEFAULT_STAGES='quick,speed,public,svg'
 def suite_plan(a):
     models=model_ids(a.model)
     if not a.stages:a.stages=DEFAULT_STAGES
-    if getattr(a,'paired',False) or len(models)>1 and getattr(a,'contrast_only',False):
+    if getattr(a,'panel',None) in panels.PANELS:
+        if a.stages!='public':raise ValueError('扩展题库只允许 public。')
+        if len(models)>1:a.paired_models=models
+    elif getattr(a,'paired',False) or len(models)>1 and getattr(a,'contrast_only',False):
         if (len(models)<2 or 'public' not in stages_for_suite(a.stages) or a.reference or a.with_challenge
                 or a.evidence or BANK):
             raise ValueError('同题交集需多个型号及内置公开题，不能指定单一参考、挑战集或外部证据。')
@@ -387,7 +399,8 @@ def suite_plan(a):
 def single_suite(a):
     stages=stages_for_suite(a.stages)
     if getattr(a,'contrast_only',False) and stages!=['public']:raise ValueError('仅区分题模式请指定 --stages public。')
-    paired_only=getattr(a,'paired_models',None) and stages==['public']
+    extended=getattr(a,'panel',None) in panels.PANELS
+    paired_only=(extended or getattr(a,'paired_models',None)) and stages==['public']
     if a.ids is not None or (a.cap is not None or a.repeat!=1 or a.mode!='auto') and not paired_only or BANK:
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
     jobs=[]
@@ -395,7 +408,7 @@ def single_suite(a):
     short_cases={}
     sampling=None
     for stage in stages:
-        if stage=='public' and not getattr(a,'paired_models',None) and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
+        if not extended and stage=='public' and not getattr(a,'paired_models',None) and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
                 v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in selected_catalog(a).values()):
             skipped.append(stage)
             continue
@@ -691,7 +704,9 @@ def main():
             cmd.add_argument('--extra-svg',action='store_true')
         if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
         cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
-        cmd.add_argument('--panel',choices=('main','reserve'),help='限内置四子棋主集或补充集')
+        cmd.add_argument('--panel',choices=('main','reserve')+panels.PANELS)
+        cmd.add_argument('--single-gold',action='store_true',help='区分题只取唯一最优列')
+        cmd.add_argument('--fit-budget',action='store_true',help='区分题仅选历史有效作答均在当前预算内的局面')
         cmd.add_argument('--reference')
         cmd.add_argument('--baseline')
         cmd.add_argument('--sample',type=int,default=3)
@@ -703,6 +718,14 @@ def main():
     if getattr(a,'paired',False) and a.stage!='suite':raise ValueError('多型号同题复核请选择 suite。')
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
+    if getattr(a,'panel',None) in panels.PANELS:
+        if a.cmd=='inventory' or a.stage not in ('suite','public') or BANK or a.reference or a.evidence or a.with_challenge or a.stratify or a.ids:
+            raise ValueError('扩展题库仅接受 public 或 suite public。不可替换样本或参考型号。')
+        if a.panel!='contrast-four' and (a.baseline or a.contrast_only or a.single_gold or a.fit_budget):
+            raise ValueError('留出集不能按结果、预算或对照筛选。')
+        if a.baseline and not valid_model(a.baseline):raise ValueError('无效对照型号。')
+    elif getattr(a,'fit_budget',False) or getattr(a,'single_gold',False):
+        raise ValueError('这两个筛选参数仅适用于 contrast-four。')
     if getattr(a,'contrast_only',False):
         if a.with_challenge or getattr(a,'ids',None) or BANK and not a.stratify:
             raise ValueError('仅区分题不能与挑战、自选题号或未分层的外部库混用。')
@@ -724,7 +747,7 @@ def main():
         if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
-        if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only else DEFAULT_STAGES
+        if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.PANELS else DEFAULT_STAGES
         if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
         if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')
         if a.cmd=='start':

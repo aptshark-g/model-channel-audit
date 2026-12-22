@@ -15,7 +15,7 @@ python3 -B "$S/scripts/verify.py"
 python3 -B "$S/scripts/audit.py" plan quick --model example
 ```
 
-自检覆盖合成用例和内置的 95 道 Kaggle 公开题。预览不联网，不要求密钥。只有 start 确认后或 live 校验计划后才会调用付费模型。
+自检覆盖合成用例、95 道基础题和[扩展题集](references/validation.md)。预览不联网，不要求密钥。只有 start 确认后或 live 校验计划后才会调用付费模型。
 
 ## 当前消息和会话上下文
 
@@ -27,7 +27,7 @@ Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感�
 
 > 加载 model-channel-audit，先运行 doctor。请你申请必要的宿主权限、自动选择可用入口。这次只检查接入，不查目录、不调用模型。
 
-Agent 从安装目录执行 `python3 -B "$S/scripts/audit.py" doctor`，核对执行器指纹和 95 道题。默认无外部请求。macOS 可以加 --test-dialog 实际验证 1 秒自闭窗口。退出 7 时由 Agent 按 [接入决策](references/stages.md#接入决策) 向宿主申请本次权限。退出 8 时先核对安装。窗口不可用且同机桌面允许时，start 自动打开一次性回环表单。取消即停。无界面环境支持按目标绑定的凭证和已批准计划。程序没有权限自行读取聊天记录或替宿主授权。
+Agent 从安装目录执行 `python3 -B "$S/scripts/audit.py" doctor`，核对执行器指纹、基础库题数和 panel_counts。默认无外部请求。macOS 可以加 --test-dialog 实际验证 1 秒自闭窗口。退出 7 时由 Agent 按 [接入决策](references/stages.md#接入决策) 向宿主申请本次权限。退出 8 时先核对安装。窗口不可用且同机桌面允许时，start 自动打开一次性回环表单。取消即停。无界面环境支持按目标绑定的凭证和已批准计划。程序没有权限自行读取聊天记录或替宿主授权。
 
 ## 需要桌面引导时
 
@@ -101,3 +101,16 @@ python3 -B "$S/scripts/audit.py" plan public --bank "$D/art" --model "$MODEL"
 ## 同题公开基线
 
 多型号严格对照用 plan suite --stages public --paired --contrast-only --model A,B。离线预览先打印每款型号能在当前输出上限、客户端超时内覆盖多少公开答卷。缺少有效配对时不放宽筛选。运行完成也可能没有可评分答案。见[公开环境与分母](references/sources.md#复核同题时先核对环境)和[报告口径](references/metrics.md#回答触顶与口径检查)。
+
+
+## Claude 和 Gemini 的扩展题集
+
+扩展库按需启用。基础库与扩展库合并去重后有 254 个不同的公开题面。区分集包含 90 个四子棋题面，去掉镜像和同局面不同措辞后有 72 个局面。留出验证另有 9 个四子棋局面和 79 道 Word Art 首猜。不同图案的首猜不能做同图配对。
+
+以下命令只生成离线计划。加 --single-gold 可只保留唯一解，加 --fit-budget 可限定两款模型的全部历史有效作答都落在当前预算内。查看[数据来源、分母和使用限制](references/validation.md)。
+
+```sh
+python3 -B "$S/scripts/audit.py" plan suite --panel contrast-four --model claude-fable-5-1,claude-fable-5-2 --sample 9
+python3 -B "$S/scripts/audit.py" plan public --panel verify-four --model gemini-4-carbon --sample 3
+python3 -B "$S/scripts/audit.py" plan public --panel verify-art --model claude-opus-5-5 --sample 10
+```

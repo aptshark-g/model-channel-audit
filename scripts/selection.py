@@ -165,8 +165,8 @@ def paired(lib,models,n,baseline,contrast_only):
         control='fixed' if baseline else 'selected_by_outcome',validation='not_independent')
 
 
-def conditions(v,model,limit,timeout,peer,control):
-    rows=four.matrix()[v['reference_sha']]
+def conditions(v,model,limit,timeout,peer,control,groups=None,answers=None):
+    rows=groups if groups is not None else four.matrix()[v['reference_sha']]
     names=[name for name in rows if model and model_match(model,name)]
     common=dict(public_step_s=3600,public_game_s=108000,control_policy=control,
                 unknown_parameters='max_tokens, reasoning budget, temperature, transport, client timeout',
@@ -180,8 +180,8 @@ def conditions(v,model,limit,timeout,peer,control):
     name=names[0]
     group=rows[name]
     data=group['valid']
-    gold=int(v['target'])
-    hits=sum(row[1]==gold for row in data)
+    gold=answers or [int(v['target'])]
+    hits=sum(row[1] in gold for row in data)
     count=len(data)
     rate=hits/count
     eid,move,ct,secs,pt=next((r for r in data if r[0]==int(v['source_id'])),data[0])
@@ -192,7 +192,7 @@ def conditions(v,model,limit,timeout,peer,control):
     joint=sum(x<=limit and t<=timeout for x,t in zip(tokens,times)) if timeout else None
     other=[r for key,r in rows.items() if peer and key!=name and model_match(peer,key)]
     base=other[0]['valid'] if len(other)==1 else []
-    bh=sum(r[1]==gold for r in base)
+    bh=sum(r[1] in gold for r in base)
     weak=bh/len(base) if base else None
     tier='limited' if count<3 else 'challenge' if rate<.2 else 'variable' if rate<.8 else (
         'contrast' if len(base)>=3 and weak<=.4 else 'stable')
@@ -202,7 +202,7 @@ def conditions(v,model,limit,timeout,peer,control):
         public_answer=str(move),public_ct=ct,public_pt=pt,public_s=secs,public_finish='stop',
         source_id=str(eid),url=four.URL+'?select='+str(eid)+'.json',difficulty_proxy=round(1-rate,4),
         reference_scope='同型号按题筛选的有效落子',reference_rule='唯一胜或和列，非整局胜率',
-        ref_attempts=count+sum(map(len,group['excluded'].values())),ref_games=','.join(str(r[0]) for r in data),
+        ref_attempts=count+sum(n if isinstance(n,int) else len(n) for n in group['excluded'].values()),ref_games=','.join(str(r[0]) for r in data),
         ref_exclusions=json.dumps(group['excluded'],sort_keys=True),ref_input_tokens=','.join(map(str,sorted(set(r[4] for r in data)))),
         ref_output_min=min(tokens),ref_output_max=max(tokens),ref_duration_min=min(times),ref_duration_max=max(times),
         cap_covered=cap_n,time_covered=time_n,joint_covered=joint,budget_coverage_pct=round(100*joint/count,2) if timeout else None,

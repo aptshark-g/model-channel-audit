@@ -1,11 +1,15 @@
 ---
 name: model-channel-audit
-description: Use 95 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
+description: Use the 95-sample Kaggle base bank, explicit Claude and Gemini contrast panels and separate validation panels or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
 
 优先使用随包提供的 95 道 Kaggle 公开题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
+
+## 扩展区分题和独立验证
+
+用户要求更多区分题、Gemini 4 或独立验证时，先读[选题方法及限制](references/validation.md)。doctor 的 public_cases 是原有 95 题，panel_counts 应另列 contrast-four 90、verify-four 9、verify-art 79。离线导出用 scripts/panel_inventory.py。扩展区分题用 plan suite --panel contrast-four --model A,B。仅限唯一最优列加 --single-gold，按历史预算先筛选加 --fit-budget。验证用 plan public --panel verify-four 或 --panel verify-art 加确切型号。留出集不得筛掉公开答错的题。按题型和解的数量单列结果。禁止将首猜验证当作棋局验证。无对应型号就报告缺额，不自动扩大预算或发送请求。
 
 ## 先读用户当前输入和本轮上下文，再选择入口
 

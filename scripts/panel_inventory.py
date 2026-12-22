@@ -1,0 +1,58 @@
+"""Export the exact offline panels with public metadata only."""
+from pathlib import Path
+import argparse
+from itertools import combinations
+from panels import PANELS,load,metadata,pick
+from report import csvfile
+
+MODELS=['claude-fable-5-1','claude-fable-5-2','claude-opus-5-5']
+MODELS+=['gemini-4-'+n for n in ('argon','argon-vertex','carbon','carbon-eap','hydrogen','neon')]
+
+
+def export(out):
+    out.mkdir(parents=True,exist_ok=False)
+    details=[]
+    summary=[]
+    pairs=[]
+    data=load()
+    for names in [[m]for m in MODELS]+[list(t)for t in combinations(MODELS,2)]+[MODELS[:3]]:
+        ids=','.join(names)
+        chosen=pick(PANELS[0],names)
+        single=pick(PANELS[0],names,unique=True)
+        fit=pick(PANELS[0],names,fit=(8192,210))
+        counts={'目标型号':ids,'唯一区分题':len(single),'多解区分题':len(chosen)-len(single),
+                '区分局面合计':len(chosen),'历史均在8192及210秒内的局面':len(fit)}
+        if len(names)==1:
+            counts['四子棋留出题']=len(pick(PANELS[1],names))
+            counts['首猜留出题']=len(pick(PANELS[2],names))
+            summary.append(counts)
+        else:pairs.append(counts)
+        if len(names)>1 and names not in (MODELS[:2],MODELS[:3]):continue
+        for panel in PANELS if len(names)==1 else PANELS[:1]:
+            for idx,(h,peer) in enumerate(pick(panel,names),1):
+                d=data[h]
+                for model in names:
+                    case,v=metadata(h,model,peer,8192,210,'selected_by_outcome')
+                    details.append({'目标组合':ids,'题集':panel,'顺序':idx,'题号':case,'当前型号':model,
+                        '实际参考标识':v['public_model'],'题面SHA256':h,'原消息SHA256':v['payload'],
+                        '镜像去重SHA256':d.get('board_sha'),'图案SHA256':d.get('art_sha'),'轮次':d.get('round'),
+                        '开局序列_从1起':'序列 '+d['opening'] if 'opening' in d else None,
+                        '解型':v.get('answer_rule','单次猜词'),'可接受答案_棋列从0起':v['target'],
+                        '合法列随机命中%':v.get('random_legal_pct'),'参考命中':v['ref_hits'],'参考有效数':v['ref_n'],
+                        '参考原始数':v.get('ref_attempts',1),'剔除原因计数':v.get('ref_exclusions','{}'),
+                        '参考命中率%':round(100*v['ref_hits']/v['ref_n'],2),'首条公开回答':v['public_answer'],
+                        '按结果筛选的对照型号':peer,'对照命中':v.get('baseline_hits') if peer else None,
+                        '对照有效数':v.get('baseline_n') if peer else None,'命中率差_百分点':round(100*v['rate_gap'],2) if peer else None,
+                        '参考输出P50':v.get('ref_output_p50',v['public_ct']),'参考输出P90':v.get('ref_output_p90',v['public_ct']),
+                        '参考输出最大值':v.get('ref_output_max',v['public_ct']),'参考耗时最大秒':v.get('ref_duration_max',v['public_s']),
+                        '历史同时覆盖8192及210秒的份数':v.get('joint_covered',int(v['public_ct']<=8192 and v['public_s']<=210)),
+                        '参考对局号':v['ref_games'],'对照对局号':v.get('baseline_games'),'定位':v['locator'],'原题链接':v['url']})
+    for name,rows in [('models',summary),('pairs',pairs),('evidence',details)]:
+        csvfile(out/(name+'.csv'),rows)
+    print('Offline panel inventory',len(summary),len(pairs),len(details))
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('--out',required=True,type=Path)
+    export(p.parse_args().out)

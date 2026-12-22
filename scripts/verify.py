@@ -602,6 +602,59 @@ def test_quality(tmp):
         require('4/4' in page and '0/4' in page and '<svg' not in page,'visual controls')
 
 
+def test_public_panels():
+    import panels
+    names=['claude-fable-5-1','claude-fable-5-2','claude-opus-5-5']
+    names+=['gemini-4-'+n for n in ('argon','argon-vertex','carbon','carbon-eap','hydrogen','neon')]
+    records=panels.load()
+    original={v['reference_sha'] for v in prepare.bundled().items.values()}
+    valid=set()
+    for h,d in records.items():
+        if d['panel']!='contrast-four':
+            require(h not in original,'holdout intersects core')
+            valid.update(r[0] for g in d['groups'].values() for r in g['valid'])
+        if d['task']==four.TASK:
+            for col in range(7):
+                row=dict(task=four.TASK,target='|'.join(map(str,d['answers'])),gold_columns=d['answers'],
+                         verdict='complete',visible_text='Final Answer: '+str(col))
+                audit.grade(row,{})
+                require((row['grade']=='correct')==(col in d['answers']),'all and only optimal columns')
+    old={r[0] for group in four.matrix().values() for d in group.values() for r in d['valid']}
+    require(not valid&old,'holdout source overlap')
+    for name in names:
+        choices=panels.pick('contrast-four',[name])
+        boards=[records[h]['board_sha'] for h,_ in choices]
+        require(len(boards)==len(set(boards))>0,'mirror deduplication')
+        for h,peer in choices:
+            d=records[h]
+            owner=panels.model_name(d,name)
+            require(min(len(d['groups'][m]['valid']) for m in (owner,peer))>=3,'small sample')
+            require(panels.rates(d)[owner]>=.8 and panels.rates(d)[peer]<=.4,'contrast threshold')
+    require(len(panels.pick('contrast-four',names[:2],unique=True))==1,'one single answer')
+    require(len(panels.pick('contrast-four',names[:2]))==9,'full intersection')
+    require(len(panels.pick('contrast-four',names[:3]))==7,'three models')
+    require(not panels.pick('verify-art',names[:2]),'never match on keyword')
+    require(not panels.pick('contrast-four',names[:2],fit=(512,210)),'no silent fill')
+    a=Namespace(stage='suite',stages='public',model=','.join(names[:2]),endpoint=None,
+         ids=None,repeat=1,timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,check_model=False,
+         reference=None,baseline=None,paired=False,contrast_only=False,sample=12,with_challenge=False,evidence=None,
+         panel='contrast-four',fit_budget=False,single_gold=False)
+    jobs,info,digest=audit.suite_plan(a)
+    require(len(jobs)==18 and info['sampling']['shortfall']==3,'no fill')
+    for (x,p),(y,q) in zip(jobs[:9],jobs[9:]):
+        require(x['payload']==y['payload'] and p['messages']==q['messages']==prepare.one(records[x['reference_sha']]['question']),'original input only')
+        require(x['public_model']!=y['public_model'] and x['baseline_model']==y['baseline_model'],'common baseline')
+    a.fit_budget=True
+    jobs,_,changed=audit.suite_plan(a)
+    require(len(jobs)==10 and changed!=digest and all(v['joint_covered']==v['ref_n'] for v,_ in jobs),'fit before selection')
+    a.fit_budget=False
+    a.panel='verify-art'
+    a.model=names[2]
+    del a.paired_models
+    attest,_,_=audit.suite_plan(a)
+    require(len(attest)==10 and any(v['ref_hits']==0 for v,_ in attest),'retain missed answers')
+
+
 def test_paired(tmp):
     import csv
     models='claude-fable-5-1,claude-fable-5-2'
@@ -775,6 +828,7 @@ def run():
         test_quality(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
         with patch.dict(os.environ,{},clear=True):test_runtime_context(tmp)
+        test_public_panels()
         test_paired(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)
         test_zip64()
@@ -812,7 +866,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · context, guided and unattended runners + synthetic fixtures + 95 public cases · no network')
+    print('PASS · context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()
