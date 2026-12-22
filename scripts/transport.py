@@ -30,14 +30,18 @@ def auth_headers(endpoint,token):
         return {'x-api-key':token,'anthropic-version':'2023-06-01'}
     return {'Authorization':'Bearer '+token}
 
-def wire_body(api,model,msgs,limit,stream,effort,no_usage):
+def wire_body(api,model,msgs,limit,stream,effort,no_usage,adaptive=False):
+    if adaptive and (api!='anthropic' or effort not in ('low','medium','high')):
+        raise ValueError('显式 adaptive 需要 Messages 接口及 low、medium 或 high。')
     if api=='responses':
         body=dict(model=model,input=msgs,max_output_tokens=limit,stream=stream,store=False)
         if effort!='default':body['reasoning']={'effort':effort}
         return body
     body=dict(model=model,messages=msgs,max_tokens=limit,stream=stream)
     if api=='anthropic':
-        if effort!='default':raise ValueError('Messages 未配置模型特定的推理选项，请使用默认档位')
+        if adaptive:
+            body.update(thinking={'type':'adaptive'},output_config={'effort':effort})
+        elif effort!='default':raise ValueError('仅对已确认支持的 Messages 型号显式指定 --adaptive。')
         return body
     if stream and not no_usage:body['stream_options']={'include_usage':True}
     if effort!='default':body['reasoning_effort']=effort
@@ -315,7 +319,25 @@ class Connection(http.client.HTTPSConnection):
             return
         raise ConnectionError('No reachable address')
 
-def request(endpoint, body, token, timeout):
+def connect_before_send(conn,metrics,retry_tls):
+    """Retry an interrupted TLS handshake once, within the existing deadline."""
+    metrics['connection_attempts']=1
+    try:
+        conn.connect()
+    except (ssl.SSLEOFError,ssl.SSLZeroReturnError,ConnectionResetError,ConnectionAbortedError) as error:
+        if (not retry_tls or conn.phase!='tls' or 'sent' in metrics or metrics.get('status') is not None
+                or time.monotonic()>=conn.deadline):
+            raise
+        conn.close()
+        metrics['handshake_failures']=[dict(phase='tls',error=type(error).__name__,
+            sec=round(time.monotonic()-conn.started,4),at=metrics['at'])]
+        metrics['connection_attempts']=2
+        metrics.pop('tcp',None)
+        metrics.pop('dns',None)
+        conn.connect()
+
+
+def request(endpoint, body, token, timeout, retry_tls=False):
     url=urlsplit(endpoint)
     if url.scheme!='https' or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError('必须是完整 HTTPS 模型接口地址，不接受查询参数或用户信息')
@@ -329,13 +351,16 @@ def request(endpoint, body, token, timeout):
     conn=Connection(url.hostname,url.port,timeout=min(timeout,60),context=ssl.create_default_context())
     conn.metrics=r
     start=time.monotonic()
+    conn.started=start
     conn.deadline=start+timeout
     def elapsed():return round(time.monotonic()-start,4)
     raw=hashlib.sha256()
     try:
-        conn.connect()
+        connect_before_send(conn,r,retry_tls)
         sock=conn.sock
-        sock.settimeout(min(timeout,60))
+        left=conn.deadline-time.monotonic()
+        if left<=0:raise TimeoutError()
+        sock.settimeout(min(left,60))
         conn.request('POST',url.path,data,{**auth_headers(endpoint,token),'Content-Type':'application/json',
             'Accept':'text/event-stream' if sse else 'application/json','Connection':'close','Accept-Encoding':'identity'})
         r['sent']=elapsed()

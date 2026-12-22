@@ -159,3 +159,18 @@ Agent 在获准的 macOS 桌面运行 python3 -B scripts/verify.py --mac-dialog�
 确认渠道恢复、冷却结束和剩余预算后，用同一版本的 live 命令保留原参数、--send 摘要和 --out 原目录，追加 --resume。start 对应 live suite，保留原 --stages、--model、--endpoint、API 和其他选项，目录已核验时加 --check-model。需重新安全提供凭证。目录核对可能再次发 GET。不要在不可信的外部目录续跑。
 
 plan.json 记录程序与模板哈希、题库和补充证据哈希、请求顺序和预算。版本变化拒绝续跑，需用原受信安装包。checkpoint.json 在每笔发出前登记，结果刷盘后推进。匹配批次、次序、编号和请求体哈希。复测的相同题面不会相互覆盖。已记载的失败也不重发。崩溃时若只有在途标记，先查渠道回执，再由用户明确选择 --skip-uncertain 保留未知并跳过。损坏的回执、并行续跑或计划变化均停止。该策略优先避免重复计费，不能确认未知请求是否已在上游完成。
+
+### 控制变量复验
+
+仅在获准预算内用 plan 和 live，同一批只改变一个变量。先查截断和等待，触顶后不要擅自提高预算。举例均为离线预览。
+
+```sh
+python3 -B "$S/scripts/audit.py" plan public --model "$MODEL" --sample 1 --caps 512,8192
+python3 -B "$S/scripts/audit.py" plan public --model "$MODEL" --sample 1 --api anthropic --adaptive --cap 32768 --efforts low,medium,high
+```
+
+支持 public 和 recheck。配对使用同一批次、题面、实际请求去掉实验变量后的哈希、轮次和协议。experiments.csv 显示相邻取值之间的交付变化。提前展示所有取值和总上限，重试、追加预算和跨协议请求均不隐含授权。遇到鉴权、限流或渠道故障沿用停止策略。旧日志没有冻结依据时不推断为受控实验。
+
+Messages 只在用户选定并确认支持的目标启用 --adaptive 与 --effort 或 --efforts。发送 thinking.type=adaptive 和 output_config.effort，具体见 [Anthropic 努力程度文档](https://platform.claude.com/docs/en/build-with-claude/effort)。请求档位不保证实际生效。Chat 和 Responses 各用自己的请求字段。不能把跨协议结果算作仅档位改变。
+
+--retry-tls 仅适用于 plan/live，默认关闭。发生 TLS 握手意外 EOF 或连接复位且尚未开始发送 HTTP 时允许一次重连，受同一超时约束。证书校验失败、请求发送中、等待响应或接收中断均不重发。connections.csv 记录被补测的握手，原始回执记录连接次数。一次逻辑任务最多一次 HTTP 请求。握手次数不计为独立题目。

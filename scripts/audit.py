@@ -84,7 +84,47 @@ def selected_catalog(a):
     return {k:v for k,v in catalog().items() if v.get('panel')==panel}
 
 
+def experiment_plan(a):
+    axis='cap' if a.caps is not None else 'effort'
+    if a.stage not in ('public','recheck') or a.fit_budget or getattr(a,'low_cost',False):
+        raise ValueError('配对实验限定 public 或 recheck，禁止按变化后的预算重新筛题。')
+    if axis=='cap' and a.cap is not None or axis=='effort' and a.effort!='auto':
+        raise ValueError('请只设置一个实验序列。')
+    values=(a.caps if axis=='cap' else a.efforts).split(',')
+    if axis=='cap':values=[int(value) for value in values]
+    elif not set(values)<={'low','medium','high'}:raise ValueError('实验档位限 low、medium、high。')
+    if not 2<=len(values)<=4 or len(set(values))!=len(values):
+        raise ValueError('需要 2–4 个不同的取值。')
+    batches=[]
+    for value in values:
+        opts=argparse.Namespace(**vars(a))
+        opts.caps=opts.efforts=None
+        setattr(opts,axis,value)
+        part,info,_=plan(opts)
+        batches.append(part)
+    if len(batches[0])*len(values)>100:raise ValueError('配对实验总计最多 100 笔。')
+    jobs=[]
+    for group in zip(*batches,strict=True):
+        signatures=set()
+        for meta,body in group:
+            fixed=body.copy()
+            if axis=='cap':fixed.pop('max_output_tokens' if meta['api']=='responses' else 'max_tokens')
+            elif meta['api']=='chat':fixed.pop('reasoning_effort')
+            elif meta['api']=='responses':fixed.pop('reasoning')
+            else:fixed.pop('output_config')
+            signature=sha(json.dumps(fixed,sort_keys=True,ensure_ascii=False))
+            signatures.add((meta['case'],meta['repeat'],signature))
+            meta.update(experiment=axis,control_sha=signature,id=f"{len(jobs)+1:03d}-{meta['case']}-{meta[axis]}")
+            jobs.append((meta,body))
+        if len(signatures)!=1:raise ValueError('实验组除指定变量外还存在差异。')
+    info.update(experiment=axis,values=values,items=[m for m,_ in jobs],attempts=len(jobs),
+                input_bytes=sum(m['bytes_in'] for m,_ in jobs),output_cap=sum(m['cap'] for m,_ in jobs))
+    return jobs,info,checkpoint.freeze(info,BANK,a.evidence)
+
+
 def plan(a):
+    if getattr(a,'caps',None) is not None or getattr(a,'efforts',None) is not None:
+        return experiment_plan(a)
     lib=local() if a.stage in ('quick','speed','svg') else selected_catalog(a)
     if a.stage=='speed':
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
@@ -146,7 +186,7 @@ def plan(a):
                 v['pair']=case
                 variants=[(mode,[dict(role='user',content='\n'.join(x['role']+' '+x['content'] for x in msgs))],'flat'),(mode,msgs,'roles')]
             for protocol,bodymsgs,variant in variants:
-                body=wire_body(api,a.model,bodymsgs,limit,protocol=='SSE',effort,a.no_usage)
+                body=wire_body(api,a.model,bodymsgs,limit,protocol=='SSE',effort,a.no_usage,getattr(a,'adaptive',False))
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
                 meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
                 meta.update(descriptions.get(case,{}))
@@ -162,6 +202,8 @@ def plan(a):
                         'fixed' if getattr(a,'baseline',None) else 'selected_by_outcome'))
                     if pairs:meta['panel']=v['panel']
                 meta.update(timeout_s=a.timeout,repeat_count=a.repeat)
+                if getattr(a,'adaptive',False):meta['thinking_profile']='adaptive'
+                if getattr(a,'retry_tls',False):meta['retry_tls']=True
                 jobs.append((meta,body))
     if not jobs or len(jobs)>100:raise ValueError('单批 1–100 笔，请分批')
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
@@ -267,6 +309,9 @@ def explain(jobs,info,digest):
         print('按有效落子筛选，不能与全请求正确交付率相减。提高预算需重新确认。')
     if info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
+    if info.get('experiment'):print('控制变量',info['experiment'],info['values'])
+    if any(m.get('retry_tls') for m,_ in jobs):print('每笔仅在发送前 TLS 连接意外断开时允许重连一次，共用原超时。')
+    if any(m.get('thinking_profile') for m,_ in jobs):print('Messages adaptive + output_config.effort，仅记录请求档位。')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
     if info.get('skipped_stages'):print('缺少同型号题，已跳过',info['skipped_stages'])
     print('执行器',info['versions']['executor'][:12])
@@ -546,7 +591,7 @@ def interactive(a,context_key=None):
     if not window:label+="终端请键入 yes。"
     if info.get('sampling'):
         dist=info['sampling']
-        label+=f"\n公共参考 {dist['anchor']}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
+        label+=f"\n公共参考 {dist.get('anchor') or ','.join(dist.get('models') or dist.get('paired') or [])}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
     budgets=list(budget_lines(jobs))
     if budgets:
         label+='\n公开上限未知，以下仅为历史有效回答覆盖情况。\n'+'\n'.join(budgets[:4])
@@ -598,7 +643,8 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                 if hasattr(signal,'SIGALRM'):
                     signal.signal(signal.SIGALRM,deadline)
                     signal.alarm(a.timeout)
-                data=request(a.endpoint,body,secret,a.timeout)
+                options={'retry_tls':True} if meta.get('retry_tls') else {}
+                data=request(a.endpoint,body,secret,a.timeout,**options)
             except (KeyboardInterrupt,TimeoutError) as err:
                 data=dict(endpoint=a.endpoint,model=a.model,sec=round(time.monotonic()-before,4),verdict='cancelled'if isinstance(err,KeyboardInterrupt)else 'timeout')
             finally:
@@ -636,7 +682,8 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
         secret=None
         decision=dict(reason=reason,exit_code=code,attempted=len(rows),skipped=len(jobs)-len(rows),
                       output=str(out),model_list_match=bool(info.get('catalog')),skipped_stages=info.get('skipped_stages',[]),
-                      stopped=bool(code),automatic_retry=False)
+                      stopped=bool(code),automatic_retry=False,
+                      tls_reconnects=sum(len(r.get('handshake_failures',[])) for r in rows))
         if rows:
             decision.update({k:rows[-1].get(k) for k in ('cause','action','next_step','retry_after_s')})
         if reason=='interrupted':decision.update(action='stop',next_step='执行中断，核对检查点后再决定是否续跑。')
@@ -683,6 +730,11 @@ def main():
         cp.add_argument('--endpoint');cp.add_argument('--ids');cp.add_argument('--repeat',type=int,default=1)
         cp.add_argument('--cap',type=int);cp.add_argument('--effort',choices=['auto','default','low','medium','high'],default='auto')
         cp.add_argument('--mode',choices=['auto','SSE','JSON'],default='auto')
+        axis=cp.add_mutually_exclusive_group()
+        axis.add_argument('--caps',help='同题仅变更上限，如 1024,8192')
+        axis.add_argument('--efforts',help='同题仅变更推理档位，如 low,medium,high')
+        cp.add_argument('--adaptive',action='store_true',help='显式选择已确认兼容的 Messages 自适应思考参数')
+        cp.add_argument('--retry-tls',action='store_true',help='仅对发送前意外断开的 TLS 握手重连一次')
         cp.add_argument('--no-usage',action='store_true')
         cp.add_argument('--interval',type=float,default=2)
         cp.add_argument('--timeout',type=int,default=210)
@@ -714,6 +766,8 @@ def main():
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
+    if a.cmd in ('plan','live') and a.stage=='suite' and (a.caps is not None or a.efforts is not None):
+        raise ValueError('上限或档位实验请使用单阶段 public 或 recheck。')
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
     if getattr(a,'paired',False) and a.stage!='suite':raise ValueError('多型号同题复核请选择 suite。')
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')

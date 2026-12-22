@@ -833,7 +833,55 @@ def test_metering():
     require(capped['usage_finality']=='final' and 'ct_vs_p90' not in capped,'final billable counters and incomplete delivery')
 
 
+def test_experiments():
+    a=Namespace(stage='public',model='claude-fable-5-2',endpoint=None,api='chat',ids=None,
+        repeat=1,timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
+        sample=1,fit_budget=False,evidence=None,caps='512,8192',efforts=None)
+    jobs,info,sign=audit.plan(a)
+    require(info['output_cap']==8704 and len(jobs)==2,'sum authorized budgets')
+    left,right=[m|dict(batch=sign,model=a.model) for m,_ in jobs]
+    left.update(verdict='length_empty')
+    right.update(verdict='complete',grade='correct')
+    pair,=evidence.experiments([left,right])
+    require(pair['transition']=='length_empty → complete' and pair['b_grade']=='correct','compare end states')
+    require(not list(evidence.experiments([left,right|dict(batch='other')])),'no cross-plan pairing')
+    a.retry_tls=True
+    require(audit.plan(a)[2]!=sign,'freeze TLS retry approval')
+    a.caps=None
+    a.efforts='low,medium,high'
+    a.api='anthropic'
+    a.adaptive=True
+    jobs,info,sign=audit.plan(a)
+    require([b['output_config']['effort'] for m,b in jobs]==['low','medium','high'] and
+        all(b['thinking']==dict(type='adaptive') and 'reasoning_effort' not in b for m,b in jobs),'native effort')
+    a.adaptive=False
+    try:audit.plan(a)
+    except ValueError:pass
+    else:raise AssertionError('silent native adaptation')
+
+
+def test_tls_reconnect():
+    import ssl
+    url='https://example.invalid/v1/chat/completions'
+    def fake(conn):
+        attempts.append(1)
+        conn.phase=phase
+        if len(attempts)==1 or persistent:raise error()
+        conn.sock=Wire(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n'
+                       b'{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}')
+    for phase,error,allowed,persistent,n in [('tls',ssl.SSLEOFError,True,False,2),
+            ('tls',ssl.SSLEOFError,True,True,2),('tls',ssl.SSLEOFError,False,False,1),
+            ('tls',ssl.SSLCertVerificationError,True,False,1),('send',ConnectionResetError,True,False,1)]:
+        attempts=[]
+        with patch.object(transport.Connection,'connect',fake):
+            result=transport.request(url,dict(model='test',stream=False,max_tokens=8),'fixture',5,allowed)
+        require(len(attempts)==n and len(result.get('handshake_failures',[]))==n-1,'pre-send recovery only')
+        require((result['verdict']=='complete')==(n==2 and not persistent),'no replay after a send')
+
+
 def run():
+    test_experiments()
+    test_tls_reconnect()
     test_metering()
     test_protocol()
     test_metrics()
