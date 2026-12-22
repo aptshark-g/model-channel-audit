@@ -20,7 +20,7 @@ from connect import (model_ids,parse_context,parse_connection,normalize,models_u
                      CredentialError,Cancelled,SOURCES)
 import xml.etree.ElementTree as ET
 
-from report import ROOT,write
+from report import ROOT,write,csvfile
 from diagnosis import decide
 from transport import request,sha,redact,api_for,wire_body,ROUTES
 
@@ -85,7 +85,7 @@ def plan(a):
         chosen+=['D1','D2']
     sampling=None
     descriptions={}
-    if a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False)):
+    if a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False) or getattr(a,'evidence',None)):
         anchor=getattr(a,'reference',None) or a.model
         baseline=getattr(a,'baseline',None)
         if not valid_model(anchor) or baseline and not valid_model(baseline):raise ValueError('无效参考型号')
@@ -539,7 +539,7 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                 r.update(grade='review',notes='自动判分缺少依据')
             upcoming=jobs[i+1][0] if i+1<len(jobs) else None
             r.update(decide(r,upcoming,pending_control))
-            if pending_control and r['action']=='continue':
+            if pending_control and r['action'] in ('continue','continue_item'):
                 r.update(action='stop',next_step='配对对照已完成，检查两笔协议差异后再决定是否继续。')
             if r.get('svg_valid'):
                 # Keep model output as inert text. Inspect in an isolated renderer.
@@ -582,6 +582,8 @@ def main():
     os.umask(0o077)
     p=SafeParser(description='模型渠道质量审查，默认离线')
     sub=p.add_subparsers(dest='cmd',required=True)
+    inv=sub.add_parser('inventory')
+    inv.add_argument('--out',required=True)
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=50)
     h=sub.add_parser('show');h.add_argument('case');h.add_argument('--full',action='store_true')
     r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True,action='append');r.add_argument('--prefix',default='')
@@ -614,15 +616,16 @@ def main():
             cp.add_argument('--send',required=True)
             cp.add_argument('--out',required=True)
             cp.add_argument('--credential',choices=SOURCES,default='auto')
-    for name in ['find','show','plan','live']:
+    for name in ['find','show','plan','live','inventory']:
         sub.choices[name].add_argument('--bank',type=Path)
     for command in ('start','models','plan','live'):
         sub.choices[command].add_argument('--api',choices=tuple(ROUTES))
         sub.choices[command].add_argument('--context-stdin',action='store_true',help='接收运行器通过安全管道传入的单条任务 JSON')
-    for name in ('start','plan','live'):
+    for name in ('start','plan','live','inventory'):
         cmd=sub.choices[name]
-        cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
-        cmd.add_argument('--extra-svg',action='store_true')
+        if name!='inventory':
+            cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
+            cmd.add_argument('--extra-svg',action='store_true')
         cmd.add_argument('--reference')
         cmd.add_argument('--baseline')
         cmd.add_argument('--sample',type=int,default=3)
@@ -655,8 +658,14 @@ def main():
             if not a.out:a.out=Path.home()/'model-audits'/datetime.now().strftime('run-%Y%m%d-%H%M%S-%f')
             return interactive(a,context_key)
         if not a.model:raise ValueError('需要准确型号，可先用 models 查询或通过 start 选择')
-        if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('suite 必须明确指定 --stages，其他阶段请勿传该参数')
-    if a.cmd=='find':
+        if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('仅 suite 可指定 --stages')
+    if a.cmd=='inventory':
+        rows=list(selection.inventory(catalog(),selection.evidence(a.evidence),a.baseline,a.reference,a.sample,a.with_challenge))
+        if not rows:raise ValueError('缺少该参考型号的公开题')
+        dest=newdir(a.out)/'inventory.csv'
+        csvfile(dest,rows)
+        print(dest,len(rows),'题，各参考型号独立筛选，合计入选',sum(v['selected'] for v in rows))
+    elif a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]
         for v in recs[:a.limit]:print(v['id'],v.get('public_model') or v.get('model','—'),v['stage'],v['task'],v.get('source_id',''),v.get('url')or'本地自拟')
         print(len(recs),'entries',BANK/'catalog.json' if BANK else '内置 Kaggle 快照')

@@ -81,3 +81,5 @@ python3 -B "$S/scripts/prepare.py" survey --source "$D/raw" --ids survey1 --out 
 可用 --evidence 指定已核实的本地 JSONL，每行四个非空字符串 payload、model、source、answer。payload 是同一题面消息的 SHA-256，source 是独立实测来源编号，answer 是按同一规则提取的猜词。先按原题、参数、角色和版本核验独立性，不要复制公开原答或把被测渠道的本批结果当基线。程序拒绝同一题同一型号重复来源，无法证明外部来源真实独立。--baseline 指定经核实的对照型号。
 
 稳定要求含公开命中在内至少 3 次且命中率 ≥80%。区分还要求对照型号同题至少 3 次且命中率 ≤40%。20% 至不足 80% 为波动，低于 20% 或公开原答未命中为挑战。难度代理为 1 减参考命中率，区分度为两组命中率差。阈值用于筛查，不能据此证明模型替换。当前快照没有足够重复观测，不能宣称满足配额。
+
+用 audit.py inventory --out 新目录 导出逐题清单，全程离线。每个公开型号单独预选。--reference 可限制型号。--sample 1 时有区分题就优先选它。可传与计划相同的 --baseline、--evidence、--sample 和 --with-challenge。导出中的 selected 是各型号独立预选，不是多型号实测笔数。多型号同题计划只用一个参考型号。

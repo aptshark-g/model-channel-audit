@@ -18,7 +18,7 @@ def evidence(path):
             v=json.loads(line)
             if set(v)!={'payload','model','source','answer'} or not all(isinstance(x,str) and x.strip() for x in v.values()):
                 raise ValueError()
-            key=(v['payload'],v['model'],v['source'])
+            key=(v['payload'],v['source'].strip())
             if key in seen or len(v['payload'])!=64 or not valid_model(v['model']):raise ValueError()
             seen.add(key)
             observations[v['payload']].append(v)
@@ -90,8 +90,29 @@ def choose(lib,anchor,n,challenge,description):
             seen.add(v['payload'])
             episodes[v.get('source_id')]+=1
             groups[(v['task'],v.get('role'),v.get('round',1)>1)]+=1
+    if n==1 and any(description[k]['stratum']=='contrast' for k in candidates):
+        quota.update(stable=0,contrast=1)
     for label,count in quota.items():take(label,count)
     for label in ('contrast','stable','single','limited','variable'):
         take(label,n-len(chosen))
     return chosen,dict(anchor=anchor,requested=n,targets=quota,actual=dict(Counter(
         description[k]['stratum'] for k in chosen)),shortfall=n-len(chosen))
+
+
+def inventory(lib,records,baseline,anchor,n,challenge):
+    groups=defaultdict(dict)
+    for key,v in lib.items():
+        if v.get('stage')!='public' or not v.get('public_model'):continue
+        if anchor and not model_match(anchor,v['public_model']):continue
+        groups[v['public_model']][key]=v
+    reasons={'contrast':'可区分对照','stable':'稳定命中','variable':'波动观察','challenge':'挑战，排除核心',
+             'single':'仅一次命中','limited':'重复证据不足','review':'无唯一金标，需另评'}
+    for model,items in sorted(groups.items()):
+        stats={k:describe(v,records,baseline) for k,v in items.items()}
+        chosen,_=choose(items,model,n,challenge,stats)
+        for k,v in items.items():
+            d=stats[k]
+            yield dict(id=k,public_model=model,task=v['task'],role=v.get('role'),round=v.get('round'),
+                       target=v.get('target'),public_answer=v.get('public_answer'),**d,reason=reasons[d['stratum']],
+                       selected=k in chosen,order=chosen.index(k)+1 if k in chosen else None,
+                       source_id=v.get('source_id'),payload=v['payload'],url=v.get('url'),locator=v.get('locator'))

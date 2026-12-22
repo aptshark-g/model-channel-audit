@@ -29,6 +29,8 @@ python3 -B "$S/scripts/audit.py" live quick --endpoint "$URL" --model "$MODEL" -
 python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 ```
 
+针对降智争议，先运行 audit.py inventory --out 新目录，公开命中、挑战、未核分开。只有同题独立重复依据达到约定门槛，才报告核心保留率。样本缺口必须披露。
+
 指定型号未列出时停止，不能自动选择相似型号。目录不支持时交互入口允许手动指定已知 ID 并确认。目录可见不保证实际可调用。
 
 ## 离线优先
