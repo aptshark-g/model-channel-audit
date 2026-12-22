@@ -334,6 +334,7 @@ def test_start_command(tmp):
         require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'one authorization')
         bodies=[c.args[1] for c in send.call_args_list]
         require([b['model'] for b in bodies]==[model]*3+['demo']*3,'continue after length')
+        require(len((tmp/'multi'/'cross-model.csv').read_text().splitlines())==4,'three matched rows')
         require([b['messages'] for b in bodies[:3]]==[b['messages'] for b in bodies[3:]],'same controls')
     env=dict(MODEL_AUDIT_ENDPOINT=url,MODEL_AUDIT_MODEL=model)
     base=['audit.py','plan','suite','--stages','quick,speed','--check-model']
@@ -473,6 +474,30 @@ def test_resume(tmp):
         require(token not in ''.join(f.read_text() for f in a.out.iterdir()),'credential not in state')
 
 
+def test_quality(tmp):
+    import visual
+    red='<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="30" fill="red"/></svg>'
+    require(visual.safe_image(red),'passive circle')
+    for bad in ['<use href="#s"/>','<script/>','<image href="local"/>','<g style="fill:url(a)"/>',
+                '<path onclick="x"/>','<path fill="u&#114;l(https://example.invalid)"/>']:
+        require(not visual.safe_image('<svg>'+bad+'</svg>'),'blocked external or active content')
+    a=dict(id='A',endpoint='example',model='demo',task='Word Art',target='ABC',public_answer='ABC',public_model='demo',
+           stratum='contrast',status=200,verdict='complete',grade='correct',answer='ABC',sec=1)
+    rows=[a,a|dict(grade='wrong',stratum='single'),a|dict(verdict='length_empty',grade=None,visible=False,
+          reason_frames=3,rt=0,ct=4096),a|dict(grade='wrong',public_answer='X',stratum='challenge')]
+    metrics=report.summary([report.derive(r) for r in rows])
+    require([metrics[k] for k in ('delivery_pct','delivered_accuracy_pct','e2e_pct','retention_pct')]==[75,33.33,25,50],'denominators')
+    flags=report.derive(rows[2])['flags']
+    require(all(k in flags for k in ('推理帧','无正文','高输出')),'token warnings')
+    require(report.summary([report.derive(rows[3])])['retention_pct'] is None,'no challenge in core')
+    if '--raster' in sys.argv:
+        case=a|dict(task='SVG',visible_text=red,grade='review')
+        report.write(tmp,[case,case|dict(id='B',visible_text='<svg></svg>')],'Raster')
+        require((tmp/'visual-0001.png').read_bytes().startswith(b'\x89PNG'),'PNG output')
+        page=(tmp/'report.html').read_text()
+        require('4/4' in page and '0/4' in page and '<svg' not in page,'visual controls')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
@@ -564,6 +589,7 @@ def run():
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
         test_start_command(tmp)
         test_resume(tmp)
+        test_quality(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
         with patch.dict(os.environ,{},clear=True):test_runtime_context(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)

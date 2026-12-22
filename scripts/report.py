@@ -1,5 +1,7 @@
 """Offline aggregation. Missing time, token and grade fields never become zero."""
 import csv
+import visual
+from prepare import model_match
 import html
 import json
 import math
@@ -47,7 +49,16 @@ def derive(x):
     notes=[]
     if r.get('ct') and r.get('output_tokens')==0:notes.append('兼容输出为零')
     if r.get('visible') and r.get('text_tokens')==0:notes.append('正文计数为零')
-    if r.get('reason_frames') and r.get('rt')==0:notes.append('推理帧存在但计数为零')
+    if r.get('reason_frames'):
+        if r.get('rt')==0:notes.append('推理帧存在但计数为零')
+        elif r.get('rt') is None:notes.append('有推理事件，缺推理分项')
+    if valid(r.get('ct')):
+        if valid(r.get('rt')) and r['rt']>r['ct']:notes.append('推理计数超过输出计数')
+        if r.get('visible') and r['ct']==0:notes.append('存在正文但输出为零')
+        if r.get('status')==200 and r.get('visible') is False and r['ct']>0:notes.append('无正文但报告输出消耗')
+        if r['ct']>=4096 or valid(r.get('cap')) and r['cap']>0 and r['ct']>=.9*r['cap']:
+            notes.append('高输出消耗，需核对')
+    if r.get('status')==200 and r.get('visible') is False:notes.append('成功状态无正文')
     if all(valid(r.get(k))for k in ('total','pt','ct')) and r['pt']+r['ct']!=r['total']:notes.append('总量口径需核对')
     if r.get('usage') and (r.get('ct') is None or r.get('pt') is None):notes.append('缺分项')
     if r.get('usage_state') in ('invalid','partial','inconsistent'):
@@ -68,6 +79,13 @@ def summary(rr):
     grades=Counter(r.get('grade')for r in ok)
     total=len(eligible)
     rated=grades['correct']+grades['wrong']
+    objective=[r for r in eligible if r.get('task') in ('计算','倒序','固定抄写','MRCR-8')
+               or r.get('task')=='Word Art' and r.get('target') or r.get('grade') in ('correct','wrong')]
+    delivered=[r for r in objective if r['verdict']=='complete']
+    hits=sum(r.get('grade')=='correct' for r in delivered)
+    core=[r for r in objective if r.get('stratum') in ('contrast','stable') and r.get('public_exact')
+          and r.get('public_model') and r.get('model') and model_match(r['model'],r['public_model'])]
+    retained=sum(r.get('verdict')=='complete' and r.get('grade')=='correct' for r in core)
     a=dict(n=len(rr),cancelled=v['cancelled'],eligible=total,http200=codes[200],complete=len(ok),
            delivery_pct=round(100*len(ok)/total,2) if total else None,correct=grades['correct'],rated=rated,
            scored_pct=round(100*grades['correct']/rated,2) if rated else None,
@@ -76,6 +94,11 @@ def summary(rr):
            http429=codes[429],http502=codes[502],http503=codes[503],timeout=v['timeout'],
            disconnected=v['disconnect']+v['tls'],usage_missing=sum(r.get('usage')is False and r.get('usage_state','missing')=='missing' for r in ok),
            usage_unknown=sum(r.get('usage')is None for r in ok),outcomes=json.dumps(v,ensure_ascii=False),http_codes=json.dumps(dict(codes)))
+    a.update(objective=len(objective),objective_delivered=len(delivered),objective_hits=hits,
+             delivered_accuracy_pct=round(100*hits/len(delivered),2) if delivered else None,
+             e2e_pct=round(100*hits/len(objective),2) if objective else None,
+             core_n=len(core),retained=retained,retention_pct=round(100*retained/len(core),2) if core else None,
+             pending_review=len(delivered)-rated,unknown=v['unknown'])
     for label in ('partial','invalid','inconsistent'):
         a['usage_'+label]=sum(r.get('usage_state')==label for r in ok)
     a['duplicate_terminal']=sum(r.get('terminal_count',0)>1 for r in rr)
@@ -134,8 +157,32 @@ def compare(rows):
 def write(out,rows,title):
     out=Path(out)
     rows=[derive(q) for q in rows]
+    visual.render(out,rows)
+    art=[r for r in rows if r.get('render')]
+    csvfile(out/'visual.csv',art,'id model case render png visual_score coverage contrast edge_ratio'.split())
+    cards=[]
+    for r in art:
+        label=html.escape(' · '.join(str(r.get(k,'')) for k in ('model','case','id')))
+        body=(f'<img src="{r["png"]}" width="260" alt="PNG"><p>像素检查 {r["visual_score"]}/4</p>'
+              if r.get('png') else html.escape(r['render']))
+        cards.append(f'<figure>{body}<figcaption>{label}</figcaption></figure>')
+    gallery='<div class="gallery">'+''.join(cards)+'</div>' if cards else '无绘图任务。'
     keys=['endpoint','model','cohort']
     overview=group(rows,keys)
+    strata=group([r for r in rows if r.get('stratum')],keys+['stratum'])
+    csvfile(out/'strata.csv',strata,None if strata else keys+['stratum','n'])
+    comparisons=[]
+    controls={}
+    for r in rows:
+        if not r.get('batch') or not r.get('payload'):continue
+        key=tuple(r.get(k) for k in ('batch','endpoint','stage','case','payload','api','mode','cap','effort','repeat','variant'))
+        first=controls.setdefault(key,r)
+        if first['model']==r['model']:continue
+        entry=dict(payload=r['payload'],case=r.get('case'),stratum=r.get('stratum'))
+        for prefix,attempt in [('a',first),('b',r)]:
+            for k in ('model','id','sec','verdict','grade','answer','rid'):entry[prefix+'_'+k]=attempt.get(k)
+        comparisons.append(entry)
+    csvfile(out/'cross-model.csv',comparisons,None if comparisons else ['payload','case','a_model','b_model'])
     stage_rows=[]
     for row in rows:
         covered=row.get('covered_stages')
@@ -145,9 +192,11 @@ def write(out,rows,title):
     groups=group(stage_rows,keys+['stage','task','mode','effort','cap','variant'])
     csvfile(out/'performance.csv',group(stage_rows,keys+['stage','mode','effort','cap']))
     metrics={'id':'编号','endpoint':'接口地址','at':'北京时间','model':'请求型号','returned':'响应型号','task':'任务','stage':'阶段','case':'来源案例','source_id':'原题或对局号','url':'公开题源','locator':'定位','mode':'传输模式','api':'API 协议','native_finish':'原始结束原因','uncached_input':'未缓存输入','effort':'推理档位','cap':'输出上限','nmsg':'消息数','status':'HTTP','verdict':'交付状态','grade':'答案判定','answer':'实答或摘要','public_answer':'公开实答','target':'标准或参考','dns':'DNS秒','tcp':'TCP秒','tls':'TLS秒','sent':'发完累计秒','headers':'收到响应头累计秒','first_body':'首个响应体块累计秒','first_data':'首个数据事件累计秒','first_reason':'首推理片段秒','first':'首个非空白片段累计秒','terminal_at':'结束标记秒','terminal_count':'结束标记数','usage_state':'用量状态','covered_stages':'复用阶段','last':'最后可见片段累计秒','after_headers':'头到正文秒','visible_span':'正文持续秒','max_gap':'最长正文停顿秒','drain':'末正文到结束秒','sec':'总秒','chars':'可见字符','chars_per_s':'端到端字符每秒','stream_chars_per_s':'流式首段后字符每秒','reported_tokens_per_s':'报告输出token每秒含等待','pt':'输入token','ct':'输出token','rt':'推理token','cached':'缓存读取','total':'总token','finish':'结束原因','done':'有DONE','usage':'有用量','flags':'核查项','rid':'请求ID','body_request_ids':'错误体请求ID','route_group':'回报分组','response_id':'响应ID','error_code':'服务端错误码','category':'分类','cause':'证据说明','action':'决策','next_step':'处理建议','retry_after_s':'原响应冷却秒数','error':'错误','request_sha':'请求体哈希'}
+    metrics.update(stratum='证据层',ref_n='参考观测数',ref_rate='参考命中率',baseline_n='对照观测数',
+                   baseline_rate='对照命中率',rate_gap='命中率差',difficulty_proxy='难度代理',visual_score='像素检查分',png='预览图')
     csvfile(out/'逐笔明细.csv',[{label:r.get(k) for k,label in metrics.items()} for r in rows])
-    decisions=[r for r in rows if r['category']!='delivered']
-    csvfile(out/'diagnostics.csv',decisions,'id at endpoint model status error_code category cause action next_step retry_after_s rid body_request_ids route_group'.split())
+    decisions=[r for r in rows if r['category']!='delivered' or r['flags']]
+    csvfile(out/'diagnostics.csv',decisions,'id at endpoint model status error_code flags category cause action next_step retry_after_s rid body_request_ids route_group'.split())
     pairs=list(compare(rows))
     timecols='id at endpoint model stage task mode status verdict sec first headers first_data max_gap chars_per_s pt ct rt grade answer target public_answer rid url'.split()
     cols=timecols+[k for k in dict.fromkeys(k for r in rows for k in r) if k not in timecols and k not in ('visible_text','public_text')]
@@ -156,11 +205,18 @@ def write(out,rows,title):
     csvfile(out/'by-task.csv',groups)
     csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
     csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
-    csvfile(out/'comparison.csv',rows,'id model task source_id target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
+    csvfile(out/'comparison.csv',rows,'id model task source_id stratum ref_n ref_rate baseline_model baseline_n baseline_rate rate_gap difficulty_proxy target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
-    diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
-    content=report.substitute(diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='发出',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',missing_terminal='缺原生结束事件',duplicate_terminal='重复结束标记',complete_with_usage='完整且用量有效',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
+    diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',flags='核查项',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
+    quality=dict(model='型号',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
+                 objective_hits='命中',pending_review='待核',delivered_accuracy_pct='交付后命中 %',e2e_pct='端到端命中 %',
+                 core_n='核心观测',retention_pct='核心保留 %',unknown='回执未知')
+    catalogue=''
+    if (out/'catalogue.json').is_file():
+        data=json.loads((out/'catalogue.json').read_text())
+        catalogue='<details><summary>目录查询 '+html.escape(data['at'])+'</summary>'+html.escape(' · '.join(data['models']))+'</details>'
+    content=report.substitute(gallery=gallery,catalogue=catalogue,quality=table(overview+strata,quality),diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='记录',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',missing_terminal='缺原生结束事件',duplicate_terminal='重复结束标记',complete_with_usage='完整且用量有效',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
         speed=table(overview,dict(model='模型',cohort='组别',sec_n='完整计时数',sec_p50='总耗时 P50',sec_p95='P95',sec_max='最慢',first_n='首字样本',first_p50='首字 P50',first_p95='P95',max_gap_n='可测停顿数',max_gap_max='最长停顿',slow30='≥30s',slow60='≥60s',chars_per_s_p50='字符/秒 P50',error_s_n='失败计时数',error_s_p50='失败耗时 P50')),
         pairs=table(pairs,dict(pair='配对',contrast='对照',a_id='A',b_id='B',a_verdict='A 交付',b_verdict='B 交付',a_grade='A 判定',b_grade='B 判定',delta_s='B−A 秒')) if pairs else '该批没有完整配对。',
         details=table(rows,dict(id='案例',model='型号',task='题型',mode='协议',status='HTTP',verdict='交付',sec='总秒',first='首字秒',usage_state='用量状态',terminal_count='结束标记数',ct='输出',rt='推理',grade='判定',target='目标',public_answer='公开实答',answer='实答或摘要',flags='核查项',rid='请求 ID')))

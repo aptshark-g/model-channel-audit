@@ -67,7 +67,7 @@ python3 -B "$S/scripts/audit.py" find claude-fable-5-2
 python3 -B "$S/scripts/audit.py" plan public --model claude-fable-5-2
 ```
 
-内含 Kaggle 的 22 道 Word Art 和 13 道 Word Association，附公开提交、模型、对局位置、耗时及用量。按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 节选、去重和整理，详见[署名与题源](references/sources.md)。默认最多选三个同型号不同对局。实测仍需指定可访问的模型接口。
+内含 Kaggle 的 22 道 Word Art 和 13 道 Word Association，附公开提交、模型、对局位置、耗时及用量。按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 节选、去重和整理，详见[署名与题源](references/sources.md)。默认优先同型号公开命中题，缺额保留。报告分开列出完整交付、交付后命中和端到端命中，并提供[像素评分与分层口径](references/metrics.md)。中断后按[原版计划续跑](references/stages.md#断点续跑)，未知回执不自动重发。实测仍需指定可访问的模型接口。
 
 ## 可选扩充题库
 
