@@ -1,6 +1,7 @@
 """Selection uses gold labels and independent observations, never scores the candidate against itself."""
 from collections import Counter, defaultdict
 import json
+from math import ceil
 from prepare import model_match
 import four
 from transport import sha
@@ -204,6 +205,7 @@ def conditions(v,model,limit,timeout,peer,control,groups=None,answers=None):
         reference_scope='同型号按题筛选的有效落子',reference_rule='唯一胜或和列，非整局胜率',
         ref_attempts=count+sum(n if isinstance(n,int) else len(n) for n in group['excluded'].values()),ref_games=','.join(str(r[0]) for r in data),
         ref_exclusions=json.dumps(group['excluded'],sort_keys=True),ref_input_tokens=','.join(map(str,sorted(set(r[4] for r in data)))),
+        ref_output_p50=sorted(tokens)[ceil(.5*count)-1],ref_output_p90=sorted(tokens)[ceil(.9*count)-1],
         ref_output_min=min(tokens),ref_output_max=max(tokens),ref_duration_min=min(times),ref_duration_max=max(times),
         cap_covered=cap_n,time_covered=time_n,joint_covered=joint,budget_coverage_pct=round(100*joint/count,2) if timeout else None,
         budget_warning='原运行超时未知，联合覆盖不可计算' if not timeout else '当前预算低于部分公开有效回答的观测用量或耗时' if joint<count else '',

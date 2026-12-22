@@ -20,6 +20,7 @@ import four
 import connect
 from diagnosis import decide
 import report
+import evidence
 import transport
 from audit import ROOT
 
@@ -813,7 +814,27 @@ def test_zip64():
         require(z.read('1.json')==b'{}','ZIP64 member via partial reads')
 
 
+def test_metering():
+    base=dict(id='x',status=200,mode='SSE',api='chat',model='sample',endpoint='local',
+              done=True,terminal_count=1,finish='stop',verdict='complete',visible=True,grade='wrong',
+              pt=3,first=42,first_body=1,sec=50,cap=8,public_model='sample@default',
+              payload='fixture',answer='oops',target='ok',ref_n=7,ref_output_p50=2,ref_output_p90=4)
+    source=[base|dict(ct=(3*n+1)//2,rt=1,text_tokens=n-1) for n in (4,5,6,7)]
+    rows=[report.derive(x) for x in source+[base|dict(ct=11,rt=1,text_tokens=10),base|dict(ct=3)]]
+    group,=evidence.metering(rows)
+    require((group['comparable'],group['pattern'],group['hits'],group['over_cap'])==(5,'1.5x',4,3),'rounding and missing parts')
+    require(rows[0]['body_to_first']==41 and rows[0]['ct_vs_p90']==1.5 and 'reported_tokens_per_s' not in rows[0],'wait vs ambiguous throughput')
+    interrupted=report.derive(source[0]|dict(done=False,terminal_count=0,verdict='inband_error',error='stopped',usage=True,usage_state='complete'))
+    require(interrupted['usage_finality']=='provisional' and not interrupted['usage'] and 'ct_vs_p50' not in interrupted,'unconfirmed usage')
+    require(next(evidence.metering([interrupted]))['comparable']==0,'no provisional multiplier')
+    require(not list(evidence.repeated_errors([rows[0],interrupted])),'exclude partial answers')
+    require(next(evidence.repeated_errors(rows))['independent_inputs']==1,'same input counted once')
+    capped=report.derive(source[0]|dict(verdict='length_empty',finish='length',visible=False))
+    require(capped['usage_finality']=='final' and 'ct_vs_p90' not in capped,'final billable counters and incomplete delivery')
+
+
 def run():
+    test_metering()
     test_protocol()
     test_metrics()
     test_native()

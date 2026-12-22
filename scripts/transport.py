@@ -1,5 +1,6 @@
 """Bounded one-shot text transport. Offline parser shares the live path."""
 import hashlib
+from evidence import usage_evidence
 import http.client
 import json
 import re
@@ -120,7 +121,7 @@ class Capture:
                 r['usage_malformed']=True
                 inputs,details={},{}
             fields=dict(pt=u.get('input_tokens'),ct=None if initial else u.get('output_tokens'),
-                        total=u.get('total_tokens'),rt=details.get('reasoning_tokens'),
+                        total=u.get('total_tokens'),rt=details.get('reasoning_tokens'),text_tokens=details.get('text_tokens'),
                         cached=u.get('cache_read_input_tokens',inputs.get('cached_tokens')),
                         cache_write=u.get('cache_creation_input_tokens'))
         for k,v in fields.items():
@@ -263,8 +264,7 @@ class Capture:
             r.setdefault('uncached_input',r['pt'])
             r['pt']=r['uncached_input']+r.get('cached',0)+r.get('cache_write',0)
         r.update(visible=bool(text.strip()),chars=len(text),text_sha=sha(text),visible_text=text)
-        r['usage_state']=usage_state(r)
-        r['usage']=r['usage_state']=='complete'
+        r.update(usage_evidence(r))
         if len(self.times)>1:
             r['max_gap']=round(max(b-a for a,b in zip(self.times,self.times[1:])),4)
             r['postfirst_chars']=self.visible_chars-self.first_size
@@ -272,14 +272,7 @@ class Capture:
         return r
 
 def usage_state(r):
-    keys=('pt','ct','total','rt','text_tokens','output_tokens','cached','cache_write')
-    if not r.get('usage_frames') and not any(k in r for k in keys):return 'missing'
-    if r.get('usage_malformed') or not any(k in r for k in keys):return 'invalid'
-    if 'pt' not in r or 'ct' not in r:return 'partial'
-    if r.get('total',r['pt']+r['ct'])!=r['pt']+r['ct']:return 'inconsistent'
-    if r.get('visible') and r['ct']==0 or r.get('rt',0)>r['ct']:return 'inconsistent'
-    return 'complete'
-
+    return usage_evidence(r)['usage_state']
 
 def classify(r):
     st=r.get('status')
