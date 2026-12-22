@@ -438,6 +438,41 @@ def test_runtime_context(tmp):
         require(secret not in log.getvalue(),'no key in listing')
 
 
+def test_resume(tmp):
+    import checkpoint
+    url='https://example.invalid/v1/chat/completions'
+    a=Namespace(stage='svg',model='demo',endpoint=url,ids=None,repeat=1,timeout=5,
+                interval=0,mode='auto',cap=None,effort='auto',no_usage=False,credential='auto',out=tmp/'restart')
+    token=secrets.token_hex(20)
+    jobs,info,a.send=audit.plan(a)
+    sample=dict(status=200,model='demo',endpoint=url,sec=1,visible_text='sample',verdict='complete')
+    with redirect_stdout(StringIO()),patch.object(audit,'request',side_effect=[sample,RuntimeError('power loss')]):
+        try:audit.live(a,jobs,info,a.send,token)
+        except RuntimeError:pass
+        else:raise AssertionError('expected interruption')
+    a.resume=True
+    with patch.object(audit,'request',side_effect=AssertionError('unsafe resend')):
+        try:audit.live(a,jobs,info,a.send,token)
+        except ValueError as e:require('未知' in str(e),'uncertain classified')
+        else:raise AssertionError('uncertain replayed')
+        changed=info|dict(versions={})
+        try:audit.live(a,jobs,changed,a.send,token)
+        except ValueError:pass
+        else:raise AssertionError('executor change accepted')
+    a.skip_uncertain=True
+    with redirect_stdout(StringIO()),patch.object(audit,'request',return_value=sample) as send:
+        require(audit.live(a,jobs,info,a.send,token)==0 and send.call_count==2,'remaining P3 and U1')
+        rows=list(audit.readlog(a.out/'results.jsonl'))
+        require([r['case'] for r in rows]==['P1','P2','P3','U1'] and rows[1]['verdict']=='unknown','repeat positions')
+        checkpoint.mark(a.out,a.send,3,jobs[3][0])
+        require(audit.live(a,jobs,info,a.send,token)==0 and send.call_count==2,'fsync before marker')
+        with checkpoint.locked(a.out):
+            try:audit.live(a,jobs,info,a.send,token)
+            except ValueError:pass
+            else:raise AssertionError('concurrent resume')
+        require(token not in ''.join(f.read_text() for f in a.out.iterdir()),'credential not in state')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
@@ -528,6 +563,7 @@ def run():
         test_runner(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
         test_start_command(tmp)
+        test_resume(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
         with patch.dict(os.environ,{},clear=True):test_runtime_context(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)

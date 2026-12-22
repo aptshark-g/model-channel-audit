@@ -134,3 +134,9 @@ python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL" -
 ## macOS 窗口自检
 
 在有桌面的终端运行 python3 -B scripts/verify.py --mac-dialog。应出现 1 秒后自动关闭的隐藏输入框。无需输入，不调用模型。若宿主限制系统窗口，请改用可信终端的隐藏输入或已绑定凭证。
+
+## 断点续跑
+
+确认渠道恢复、冷却结束和剩余预算后，用同一版本的 live 命令保留原参数、--send 摘要和 --out 原目录，追加 --resume。start 对应 live suite，保留原 --stages、--model、--endpoint、API 和其他选项，目录已核验时加 --check-model。需重新安全提供凭证。目录核对可能再次发 GET。不要在不可信的外部目录续跑。
+
+plan.json 记录程序与模板哈希、题库和补充证据哈希、请求顺序和预算。版本变化拒绝续跑，需用原受信安装包。checkpoint.json 在每笔发出前登记，结果刷盘后推进。匹配批次、次序、编号和请求体哈希。复测的相同题面不会相互覆盖。已记载的失败也不重发。崩溃时若只有在途标记，先查渠道回执，再由用户明确选择 --skip-uncertain 保留未知并跳过。损坏的回执、并行续跑或计划变化均停止。该策略优先避免重复计费，不能确认未知请求是否已在上游完成。

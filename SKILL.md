@@ -51,7 +51,7 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 
 ## 遇到错误
 
-读取本批 decision.json 和 diagnostics.csv，按[网关排障流程](references/stages.md#new-api-与兼容网关排障)给出证据、未确认的可能性、下一步和未执行数量。遇到 503 先区分明确无可用渠道、渠道查询失败、型号未知和普通服务不可用。禁止自行重跑、换模型或借用其他凭证。平台拒绝不能用来判定模型能力。
+读取本批 decision.json 和 diagnostics.csv，按[网关排障流程](references/stages.md#new-api-与兼容网关排障)给出证据、未确认的可能性、下一步和未执行数量。遇到 503 先区分明确无可用渠道、渠道查询失败、型号未知和普通服务不可用。恢复中断批次先读[断点续跑](references/stages.md#断点续跑)，仅经确认用原计划 --resume，未知请求不自动补发。禁止自行重跑、换模型或借用其他凭证。平台拒绝不能用来判定模型能力。
 
 ## 入口示例
 

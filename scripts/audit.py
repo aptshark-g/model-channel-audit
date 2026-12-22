@@ -1,6 +1,7 @@
 """Offline by default. Requires an exact dry-run digest, HTTPS destination and a fresh credential for live mode."""
 import argparse
 import selection
+import checkpoint
 import difflib
 import getpass
 import gzip
@@ -147,7 +148,7 @@ def plan(a):
     if getattr(a,'check_model',False):
         if not a.endpoint:raise ValueError('核对型号需要目标地址')
         info['catalog']=models_url(a.endpoint)
-    fingerprint=sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
+    fingerprint=checkpoint.freeze(info,BANK,getattr(a,'evidence',None))
     return jobs,info,fingerprint
 
 def passive_svg(text):
@@ -216,6 +217,7 @@ def explain(jobs,info,digest):
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
     if info.get('skipped_stages'):print('缺少同型号题，已跳过',info['skipped_stages'])
+    print('执行器',info['versions']['executor'][:12])
     print('计划摘要',digest)
 
 def newdir(path):
@@ -331,7 +333,7 @@ def suite_plan(a):
     if len(jobs)>100:raise ValueError('多型号合计超过 100 笔，请拆批')
     info.update(model=','.join(models),models=models,items=[m for m,_ in jobs],attempts=len(jobs),
                 input_bytes=sum(m['bytes_in'] for m,b in jobs),output_cap=sum(m['cap'] for m,b in jobs))
-    return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
+    return jobs,info,checkpoint.freeze(info,BANK,getattr(a,'evidence',None))
 
 
 def single_suite(a):
@@ -373,7 +375,7 @@ def single_suite(a):
     if a.check_model:
         if not a.endpoint:raise ValueError('核对型号需要目标地址')
         info['catalog']=models_url(a.endpoint)
-    return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
+    return jobs,info,checkpoint.freeze(info,BANK,getattr(a,'evidence',None))
 
 
 def early_stop(reason,step,code=5,count=0,**details):
@@ -399,7 +401,13 @@ def catalogue(endpoint,token,model=None,count=0,manual=False):
 
 def live(a,jobs,info,digest,context_key=None):
     if not a.endpoint or digest!=a.send:raise ValueError('先用目标地址预览，核对计划摘要')
-    if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
+    if getattr(a,'resume',False):
+        out=Path(a.out).expanduser()
+        if not out.is_dir() or out.is_symlink() or any(p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1 for p in out.iterdir()):
+            raise ValueError('需要本机原始独立批次目录')
+        plan_file=out/'plan.json'
+        if not plan_file.is_file() or json.loads(plan_file.read_text())!=info:raise ValueError('续跑计划发生变化，已停止。')
+    elif Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     try:secret=context_key or credential(a.credential,a.endpoint)
     except CredentialError as exc:return early_stop('credential_required',str(exc),5,len(jobs))
     if info.get('catalog'):
@@ -481,19 +489,39 @@ def interactive(a,context_key=None):
 def execute(a,jobs,info,secret):
     if secret in json.dumps(jobs,ensure_ascii=False) or secret in json.dumps(info,ensure_ascii=False):
         return early_stop('credential_required','凭证与计划内容重叠，拒绝发送或写出。',5,len(jobs))
-    out=newdir(a.out)
-    if getattr(a,'catalog_result',None):
-        names=[name for name in a.catalog_result if valid_model(name) and secret not in name]
-        (out/'catalogue.json').write_text(json.dumps(dict(at=a.catalog_at,models=names),ensure_ascii=False))
-    (out/'plan.json').write_text(json.dumps(info,ensure_ascii=False,indent=2))
-    rows=[]
-    pending_control=False
+    if checkpoint.versions(BANK,getattr(a,'evidence',None))!=info['versions']:
+        raise ValueError('执行器或输入已变化，停止发送。')
+    resume=getattr(a,'resume',False)
+    out=Path(a.out).expanduser().resolve() if resume else newdir(a.out)
+    batch=checkpoint.digest(info)
+    with checkpoint.locked(out):
+        if resume:
+            rows=checkpoint.restore(out,info,getattr(a,'skip_uncertain',False))
+        else:
+            checkpoint.save(out/'plan.json',info)
+            checkpoint.mark(out,batch,0)
+            rows=[]
+        if getattr(a,'catalog_result',None):
+            names=[name for name in a.catalog_result if valid_model(name) and secret not in name]
+            path=out/'catalogue.json'
+            snapshots=json.loads(path.read_text()).get('queries',[]) if path.exists() else []
+            snapshot=dict(at=a.catalog_at,models=names)
+            checkpoint.save(path,snapshot|dict(queries=snapshots+[snapshot]))
+        return run_remaining(a,out,jobs,info,secret,rows,batch)
+
+
+def run_remaining(a,out,jobs,info,secret,rows,batch):
+    offset=len(rows)
+    pending_control=bool(rows and rows[-1].get('action')=='paired_control')
     reason='finished'
     code=0
     def deadline(sig,frame):raise TimeoutError()
     try:
-        for i,(meta,body) in enumerate(jobs):
+        for i,(meta,body) in enumerate(jobs[offset:],offset):
             if rows:time.sleep(a.interval)
+            if sha(json.dumps(body,ensure_ascii=False,separators=(',',':')).encode())!=meta['request_sha']:
+                raise ValueError('请求体已变化，拒绝发送。')
+            checkpoint.mark(out,batch,i,meta)
             before=time.monotonic()
             try:
                 if hasattr(signal,'SIGALRM'):
@@ -504,7 +532,7 @@ def execute(a,jobs,info,secret):
                 data=dict(endpoint=a.endpoint,model=a.model,sec=round(time.monotonic()-before,4),verdict='cancelled'if isinstance(err,KeyboardInterrupt)else 'timeout')
             finally:
                 if hasattr(signal,'SIGALRM'):signal.alarm(0)
-            r=meta|data
+            r=meta|data|dict(batch=batch)
             r['model']=body['model']
             try:grade(r,body)
             except (KeyError,IndexError,TypeError,StopIteration,ValueError):
@@ -517,10 +545,7 @@ def execute(a,jobs,info,secret):
                 # Keep model output as inert text. Inspect in an isolated renderer.
                 r['art']=r['id']+'.svg.txt'
                 (out/r['art']).write_text(passive_svg(r['visible_text']))
-            with (out/'results.jsonl').open('a',encoding='utf-8') as f:
-                f.write(json.dumps(r,ensure_ascii=False)+'\n')
-                f.flush()
-                os.fsync(f.fileno())
+            checkpoint.append(out,r,i+1)
             rows.append(r)
             print(json.dumps({k:r.get(k) for k in ('id','status','verdict','sec','category','action','cause','next_step','retry_after_s')}, ensure_ascii=False),flush=True)
             pending_control=r['action']=='paired_control'
@@ -531,6 +556,10 @@ def execute(a,jobs,info,secret):
     except KeyboardInterrupt:
         reason='cancelled'
         code=130
+    except Exception:
+        code=3
+        reason='interrupted'
+        raise
     finally:
         secret=None
         decision=dict(reason=reason,exit_code=code,attempted=len(rows),skipped=len(jobs)-len(rows),
@@ -538,9 +567,12 @@ def execute(a,jobs,info,secret):
                       stopped=bool(code),automatic_retry=False)
         if rows:
             decision.update({k:rows[-1].get(k) for k in ('cause','action','next_step','retry_after_s')})
+        if reason=='interrupted':decision.update(action='stop',next_step='执行中断，核对检查点后再决定是否续跑。')
         if code==130:
             decision.update(action='stop',next_step='用户中止，无自动重试。')
-        (out/'decision.json').write_text(json.dumps(decision,ensure_ascii=False,indent=2))
+        decision.update(batch=batch,previous=offset,attempted_now=len(rows)-offset,
+                        item_failures=sum(r.get('action')=='continue_item' for r in rows))
+        checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
     return code
@@ -577,6 +609,8 @@ def main():
         cp.add_argument('--interval',type=float,default=2)
         cp.add_argument('--timeout',type=int,default=210)
         if name=='live':
+            cp.add_argument('--resume',action='store_true',help='只运行相同批次未发出的请求')
+            cp.add_argument('--skip-uncertain',action='store_true',help='确认跳过无回执的在途请求')
             cp.add_argument('--send',required=True)
             cp.add_argument('--out',required=True)
             cp.add_argument('--credential',choices=SOURCES,default='auto')
@@ -596,6 +630,7 @@ def main():
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
+    if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if a.cmd in ('models','start','plan','live'):
         context_key=task_context(a)
