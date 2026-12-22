@@ -14,7 +14,7 @@ def comparable(model):
     return raw.removesuffix('@default')
 
 def signature(x):
-    return tuple(x.get(k) for k in ('payload','mode','cap','effort','include_usage'))+(x.get('api','chat'),)
+    return tuple(x.get(k) for k in ('payload','mode','cap','effort','include_usage'))+(x.get('api','chat'),)+tuple(x.get(k) for k in ('executor','bank_sha','timeout_s','repeat_count'))
 
 def paired(left,right):
     def groups(rows):
@@ -57,6 +57,10 @@ def enrich(rows,catalog):
             r['matched_case']=v['id']
             r['reference_scope']='输入散列匹配，参数另核'
             if v.get('public_model')and comparable(v['public_model'])!=r.get('model'):r['reference_scope']='题面一致，公开型号标识不同'
+            if (v.get('task')==four.TASK and v.get('reference_sha') in four.matrix()
+                    and valid(r.get('cap'))):
+                r.update(selection.conditions(v,r.get('model'),r['cap'],r.get('timeout_s'),
+                         x.get('baseline_model') or v.get('peer'),x.get('control_policy','selected_by_outcome')))
             if v.get('variant') in ('N','M','S'):r['reference_scope']='派生输入，只作内部对照'
         else:r['reference_scope']='无唯一输入匹配，未覆盖原参考'
         yield r

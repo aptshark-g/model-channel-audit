@@ -1,5 +1,6 @@
 """Offline provenance checks for the frozen Four in a Row cohort. No model or network calls."""
 import argparse
+from functools import lru_cache
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -69,7 +70,65 @@ def load():
         check(v['tier']==tier(v) and (v['public_answer']==v['target'])==(v['tier']!='challenge'))
     check(Counter(v['tier'] for v in items if v['panel']=='main')==dict(stable=16,contrast=14,variable=6,challenge=4))
     check(len(items)==60 and sorted(Counter(v['public_model'] for v in items).values())==[20]*3)
+    check(set(matrix())=={v['reference_sha'] for v in items})
     return items
+
+
+
+MATRIX=PATH.with_name('kaggle-observations.json')
+MATRIX_SHA='a3a2a57796ab9a1d574f4291496792f77a552f4deaa7112bd624fad42698ddaf'
+
+
+@lru_cache(maxsize=1)
+def matrix():
+    data=MATRIX.read_bytes()
+    check(hashlib.sha256(data).hexdigest()==MATRIX_SHA)
+    return json.loads(data)
+
+
+def collect(items,path):
+    """Rebuild the entire per-prompt cohort from the pinned public archive."""
+    wanted={v['prompt']:v for v in items}
+    output={v['reference_sha']:{} for v in items}
+    seen=defaultdict(set)
+    boards={v['id']:position(v['opening']) for v in items}
+    with zipfile.ZipFile(path) as z:
+        for eid in sorted(int(f[:-5]) for f in z.namelist() if re.fullmatch(r'\d+\.json',f)):
+            ep=json.loads(z.read(str(eid)+'.json'))
+            if ep['module_version']!='1.32.7' or ep['version']!='0.1.0':continue
+            conf=ep['configuration']
+            for n,steps in enumerate(ep['steps'][2:],2):
+                i=n%2
+                step=steps[i]
+                a=step.get('action') or {}
+                calls=a.get('call_details') or []
+                if not calls:continue
+                c=calls[0]
+                v=wanted.get(c.get('prompt'))
+                if not v or not c.get('model'):continue
+                key,model=v['reference_sha'],c['model']
+                data=output[key].setdefault(model,dict(valid=[],excluded={}))
+                match=FINAL.search(c.get('response') or '')
+                move=a.get('submission')
+                ids=seen[key,model]
+                tags=[('game',eid),('seed',conf['seed']),('answer',hashlib.sha256((c.get('response') or '').encode()).digest())]
+                reason=None
+                if len(calls)!=1 or c.get('transport_attempts')!=1:reason='transport'
+                elif c.get('finish_reason')!='stop':reason='finish'
+                elif not match:reason='format'
+                elif int(match[1])!=move or move!=step['info'].get('actionApplied'):reason='move'
+                elif (conf['actTimeout'],conf['runTimeout'])!=(3600,108000):reason='settings'
+                else:
+                    obs=json.loads(ep['steps'][n-1][i]['observation']['observationString'])
+                    if (n!=len(v['opening'])+2 or obs['current_player']!=v['role'] or
+                            '\n'.join(''.join(r) for r in reversed(obs['board']))!=boards[v['id']]):reason='board'
+                    else:reason=next((k for k,value in tags if (k,value) in ids),None)
+                if reason:
+                    data['excluded'].setdefault(reason,[]).append(eid)
+                    continue
+                ids.update(tags)
+                data['valid'].append([eid,move,c.get('generation_tokens'),c.get('duration_secs'),c.get('prompt_tokens')])
+    return json.dumps(output,sort_keys=True,separators=(',',':')).encode()
 
 
 def verify_archive(items,path):
@@ -81,6 +140,8 @@ def verify_archive(items,path):
         h=hashlib.sha256()
         for block in iter(lambda:f.read(1024**2),b''):h.update(block)
     check(h.hexdigest()==ARCHIVE)
+    check(collect(items,path)==MATRIX.read_bytes())
+    print('PASS full public model matrix',sum(len(r['valid']) for d in matrix().values() for r in d.values()))
     distinct=defaultdict(set)
     with zipfile.ZipFile(path) as z:
         for eid,entries in wanted.items():

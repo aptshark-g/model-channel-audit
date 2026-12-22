@@ -22,7 +22,7 @@ from connect import (model_ids,parse_context,parse_connection,normalize,models_u
                      CredentialError,Cancelled,SOURCES,browser_dialog,AccessUnavailable)
 import xml.etree.ElementTree as ET
 
-from report import ROOT,write,csvfile
+from report import ROOT,write,csvfile,scoring
 from diagnosis import decide
 from transport import request,sha,redact,api_for,wire_body,ROUTES
 
@@ -94,7 +94,11 @@ def plan(a):
         chosen+=['D1','D2']
     sampling=None
     descriptions={}
-    if a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False) or getattr(a,'evidence',None)):
+    pairs={}
+    if a.stage=='public' and getattr(a,'paired_models',None):
+        pairs,sampling=selection.paired(lib,a.paired_models,a.sample,a.baseline,a.contrast_only)
+        chosen=list(pairs)
+    elif a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False) or getattr(a,'evidence',None)):
         anchor=getattr(a,'reference',None) or a.model
         baseline=getattr(a,'baseline',None)
         if not valid_model(anchor) or baseline and not valid_model(baseline):raise ValueError('无效参考型号')
@@ -148,6 +152,12 @@ def plan(a):
                        cap=limit,effort=effort,include_usage='stream_options'in body,nmsg=len(bodymsgs),input_chars=sum(len(m['content']) for m in bodymsgs),
                        payload=sha(json.dumps(bodymsgs,ensure_ascii=False,separators=(',',':'))),request_sha=sha(packed),
                        historical_pt=v.get('pt',v.get('public_pt')) if v.get('variant') not in ('N','M') else v.get('pt'),bytes_in=len(packed))
+                if not BANK and v.get('task')==four.TASK:
+                    peer=pairs[case][0] if pairs else getattr(a,'baseline',None) or v['peer']
+                    meta.update(selection.conditions(v,a.model,limit,a.timeout,peer,
+                        'fixed' if getattr(a,'baseline',None) else 'selected_by_outcome'))
+                    if pairs:meta['panel']=v['panel']
+                meta.update(timeout_s=a.timeout,repeat_count=a.repeat)
                 jobs.append((meta,body))
     if not jobs or len(jobs)>100:raise ValueError('单批 1–100 笔，请分批')
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
@@ -224,10 +234,28 @@ def grade(r,body):
         r.update(svg_valid=bool(svg),svg_bytes=len(svg.encode()) if svg else None,grade='review',answer='待看图' if svg else '未通过静态 SVG 检查')
     else:r['grade']='review'
 
+def budget_lines(jobs):
+    for m,body in jobs:
+        if not m.get('public_step_s'):continue
+        name=m['case']+' '+body['model']
+        if not m.get('ref_n'):
+            yield name+' 无同型号有效公开回答'
+            continue
+        n=m['ref_n']
+        yield (f"{name} 公开命中 {m['ref_hits']}/{n}，原始 {m['ref_attempts']}，"
+               f"输出 {m['ref_output_min']}–{m['ref_output_max']}，上限 {m['cap']} 覆盖 {m['cap_covered']}/{n}，"
+               f"耗时 {m['ref_duration_min']}–{m['ref_duration_max']} 秒，超时 {m['timeout_s']} 秒覆盖 {m['time_covered']}/{n}，"
+               f"共同覆盖 {m['joint_covered']}/{n}。{m['budget_warning']}")
+
+
 def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+    if any(v.get('public_step_s') for v,_ in jobs):
+        print('四子棋 v19 单步诊断。公开单步 3600 秒、整局 108000 秒，均非客户端超时。公开输出上限、推理预算、温度与传输方式未知。')
+        for line in budget_lines(jobs):print(line)
+        print('按有效落子筛选，不能与全请求正确交付率相减。提高预算需重新确认。')
     if info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
@@ -332,6 +360,11 @@ DEFAULT_STAGES='quick,speed,public,svg'
 def suite_plan(a):
     models=model_ids(a.model)
     if not a.stages:a.stages=DEFAULT_STAGES
+    if getattr(a,'paired',False) or len(models)>1 and getattr(a,'contrast_only',False):
+        if (len(models)<2 or 'public' not in stages_for_suite(a.stages) or a.reference or a.with_challenge
+                or a.evidence or BANK):
+            raise ValueError('同题交集需多个型号及内置公开题，不能指定单一参考、挑战集或外部证据。')
+        a.paired_models=models
     if len(models)==1:
         a.model=models[0]
         return single_suite(a)
@@ -354,14 +387,15 @@ def suite_plan(a):
 def single_suite(a):
     stages=stages_for_suite(a.stages)
     if getattr(a,'contrast_only',False) and stages!=['public']:raise ValueError('仅区分题模式请指定 --stages public。')
-    if a.ids is not None or a.cap is not None or a.repeat!=1 or a.mode!='auto' or BANK:
+    paired_only=getattr(a,'paired_models',None) and stages==['public']
+    if a.ids is not None or (a.cap is not None or a.repeat!=1 or a.mode!='auto') and not paired_only or BANK:
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
     jobs=[]
     skipped=[]
     short_cases={}
     sampling=None
     for stage in stages:
-        if stage=='public' and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
+        if stage=='public' and not getattr(a,'paired_models',None) and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
                 v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in selected_catalog(a).values()):
             skipped.append(stage)
             continue
@@ -500,6 +534,10 @@ def interactive(a,context_key=None):
     if info.get('sampling'):
         dist=info['sampling']
         label+=f"\n公共参考 {dist['anchor']}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
+    budgets=list(budget_lines(jobs))
+    if budgets:
+        label+='\n公开上限未知，以下仅为历史有效回答覆盖情况。\n'+'\n'.join(budgets[:4])
+        if len(budgets)>4:label+=f"\n另有 {len(budgets)-4} 条，完整条件见计划。"
     if models is None:label='模型目录不可用，以下指定型号未经核验。\n'+label
     if info['skipped_stages']:label='已跳过缺少同型号题的 public。\n'+label
     if ask('confirm',label,window=window)!='yes':raise Cancelled()
@@ -552,7 +590,8 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                 data=dict(endpoint=a.endpoint,model=a.model,sec=round(time.monotonic()-before,4),verdict='cancelled'if isinstance(err,KeyboardInterrupt)else 'timeout')
             finally:
                 if hasattr(signal,'SIGALRM'):signal.alarm(0)
-            r=meta|data|dict(batch=batch)
+            versions=info['versions']
+            r=meta|data|dict(batch=batch,executor=versions['executor'],bank_sha=sha(json.dumps(versions['bank'],sort_keys=True)))
             r['model']=body['model']
             try:grade(r,body)
             except (KeyError,IndexError,TypeError,StopIteration,ValueError):
@@ -592,6 +631,9 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
             decision.update(action='stop',next_step='用户中止，无自动重试。')
         decision.update(batch=batch,previous=offset,attempted_now=len(rows)-offset,
                         item_failures=sum(r.get('action')=='continue_item' for r in rows))
+        decision.update(scoring(rows))
+        public=[r for r in rows if r.get('task') in (four.TASK,'Word Art')]
+        if public:decision['public_scoring']=scoring(public)
         checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
@@ -647,6 +689,7 @@ def main():
         if name!='inventory':
             cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
             cmd.add_argument('--extra-svg',action='store_true')
+        if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
         cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
         cmd.add_argument('--panel',choices=('main','reserve'),help='限内置四子棋主集或补充集')
         cmd.add_argument('--reference')
@@ -657,6 +700,7 @@ def main():
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
+    if getattr(a,'paired',False) and a.stage!='suite':raise ValueError('多型号同题复核请选择 suite。')
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if getattr(a,'contrast_only',False):
@@ -695,6 +739,7 @@ def main():
         dest=newdir(a.out)/'inventory.csv'
         columns=list(dict.fromkeys(k for row in rows for k in row))
         csvfile(dest,rows,columns)
+        if not BANK:csvfile(dest.with_name('observations.csv'),list(selection.observation_counts(selected_catalog(a))))
         print(dest,len(rows),'题，各参考型号独立筛选，合计入选',sum(v['selected'] for v in rows))
     elif a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]
@@ -706,7 +751,11 @@ def main():
         text=json.dumps(messages(v),ensure_ascii=False,indent=2)
         print(text if a.full else text[:1600])
     elif a.cmd=='offline':
-        rows=[r for source in a.input for r in readlog(source)]
+        rows=[]
+        for index,source in enumerate(a.input,1):
+            for row in readlog(source):
+                row['cohort']=str(row.get('cohort') or '')+' / input-'+str(index)
+                rows.append(row)
         rows=[x for x in rows if x['id'].startswith(a.prefix)]
         if not rows:raise ValueError('未找到样本')
         out=newdir(a.out)

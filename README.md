@@ -97,3 +97,7 @@ python3 -B "$S/scripts/audit.py" plan public --bank "$D/art" --model "$MODEL"
 发布包仅收录固定公开样本和运行文件。自建题库、实测结果、截图、账单和凭证请留在仓库外。实测报告可能含请求 ID 和模型输出，外发前请脱敏。公开数据按各自来源条款使用。
 
 使用 `python3 -B "$S/scripts/release.py" --out "$HOME/model-channel-audit.zip"` 可在仓库之外生成仅含 Skill 运行文件的 ZIP。
+
+## 同题公开基线
+
+多型号严格对照用 plan suite --stages public --paired --contrast-only --model A,B。离线预览先打印每款型号能在当前输出上限、客户端超时内覆盖多少公开答卷。缺少有效配对时不放宽筛选。运行完成也可能没有可评分答案。见[公开环境与分母](references/sources.md#复核同题时先核对环境)和[报告口径](references/metrics.md#回答触顶与口径检查)。

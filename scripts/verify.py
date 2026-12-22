@@ -602,6 +602,49 @@ def test_quality(tmp):
         require('4/4' in page and '0/4' in page and '<svg' not in page,'visual controls')
 
 
+def test_paired(tmp):
+    import csv
+    models='claude-fable-5-1,claude-fable-5-2'
+    args=['audit.py','plan','suite','--model',models,'--stages','public','--paired','--contrast-only']
+    with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),redirect_stdout(StringIO()) as buf:
+        audit.main()
+    text=buf.getvalue()
+    require(all(x in text for x in ('6/6','10/10','2/6','8/10','3600','108000','shortfall','F126472955-10-0')),'paired preview')
+    a=Namespace(stage='suite',stages='public',model=models,endpoint='https://example.invalid/v1/chat/completions',
+         ids=None,repeat=1,timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,check_model=False,
+         reference=None,baseline=None,paired=True,contrast_only=True,sample=3,with_challenge=False,evidence=None,out=tmp/'paired')
+    jobs,info,digest=audit.suite_plan(a)
+    require(len(jobs)==2 and info['sampling']['shortfall']==2 and jobs[0][1]['messages']==jobs[1][1]['messages'],'strict intersection')
+    for (m,b),n,covered in zip(jobs,[6,10],[2,8]):
+        require(m['ref_n']==m['ref_hits']==m['ref_attempts']==n and m['joint_covered']==covered,'same-model budget')
+        require(m['baseline_hits']==0 and m['baseline_n']==4 and m['ref_input_tokens']=='423','third model')
+    a.cap=32768
+    a.timeout=480
+    expanded,_,new_digest=audit.suite_plan(a)
+    require(digest!=new_digest and all(m['joint_covered']==m['ref_n'] for m,b in expanded),'budget changes require consent')
+    a.baseline='unknown'
+    try:audit.suite_plan(a)
+    except ValueError:pass
+    else:raise AssertionError('missing baseline silently replaced')
+    a.baseline=None
+    a.timeout=210
+    a.cap=None
+    row=dict(status=200,verdict='length_empty',endpoint=a.endpoint,sec=1,visible=False,visible_text='',
+             ct=8192,pt=423,rt=0,finish='length',terminal_count=1,reason_frames=1)
+    with patch.object(audit,'request',return_value=row) as send,redirect_stdout(StringIO()):
+        require(audit.execute(a,jobs,info,secrets.token_hex(20))==0 and send.call_count==2,'execution finished')
+    decision=json.loads((a.out/'decision.json').read_text())
+    require(decision['item_failures']==2 and decision['accuracy_pct'] is None and decision['scorable']==0,'no score')
+    def read(name):
+        with (a.out/name).open(encoding='utf-8-sig') as f:return list(csv.DictReader(f))
+    stats=read('summary.csv')
+    require(len(stats)==2 and all(r['accuracy_pct']=='' and float(r['delivery_pct'])==float(r['e2e_pct'])==0 for r in stats),'empty denominator')
+    require(read('cross-model.csv')[0]['accuracy_delta_pp']=='','no empty pair delta')
+    require(all('触顶无正文' in r['flags'] and r['executor'] and r['bank_sha'] and r['format_ok']=='' for r in read('conditions.csv')),'joint warning')
+    one=jobs[0][0]|row|dict(model='demo',executor='x',bank_sha='y')
+    require(len(report.write(tmp,[one,one|dict(executor='z')],'offline'))==2,'do not pool versions')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13,four.TASK:60},'public types')
@@ -732,6 +775,7 @@ def run():
         test_quality(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
         with patch.dict(os.environ,{},clear=True):test_runtime_context(tmp)
+        test_paired(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)
         test_zip64()
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)

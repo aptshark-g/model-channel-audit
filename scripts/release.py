@@ -6,7 +6,7 @@ import zipfile
 from prepare import bundled
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json','assets/kaggle-four.json',
+FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json','assets/kaggle-four.json','assets/kaggle-observations.json',
        'references/sources.md','references/stages.md','references/metrics.md',
        *['scripts/'+s+'.py'for s in ('audit','doctor','local_input','four','visual','checkpoint','selection','prepare','compare','report','transport','connect','diagnosis','verify','release')]]
 def bundle(target):
@@ -17,7 +17,7 @@ def bundle(target):
     files={}
     for name in FILES:
         p=ROOT/name
-        if p.resolve()!=p or not p.is_file() or p.stat().st_size>(512000 if name.startswith('assets/kaggle-') else 200000):raise ValueError(name)
+        if p.resolve()!=p or not p.is_file() or p.stat().st_size>(1200000 if name=='assets/kaggle-observations.json' else 512000 if name.startswith('assets/kaggle-') else 200000):raise ValueError(name)
         data=p.read_bytes()
         if tokens.search(data):raise ValueError('疑似私有信息 '+name)
         files[name]=data
