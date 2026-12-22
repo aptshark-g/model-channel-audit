@@ -16,6 +16,7 @@ from unittest.mock import patch
 from io import BytesIO
 import http.client
 import audit
+import connect
 from diagnosis import decide
 import report
 import transport
@@ -145,6 +146,108 @@ def test_runner(tmp):
         require(audit.live(a,jobs,info,a.send)==4 and send.call_count==1,'no retry on cooldown')
 
 
+def test_connection(tmp):
+    root='https://example.invalid'
+    endpoint=root+'/v1/chat/completions'
+    for value in (root,root+'/',root+'/v1/',endpoint,endpoint+'/',root+':443'):
+        require(connect.normalize(value)==endpoint,'API root')
+    require(connect.models_url(root+'/proxy/v1')==root+'/proxy/v1/models','prefix preserved')
+    for value in ('http://example.invalid',root+'/console/token','https://x@example.invalid',
+                  root+'?key=value',root+'/v1#x',root+'/../v1',root+'/%2e/v1',root+':99999',root+'\\other/v1'):
+        try:connect.normalize(value)
+        except ValueError:pass
+        else:raise AssertionError('ambiguous endpoint accepted')
+    secret=secrets.token_hex(20)
+    def reply(status,obj):
+        raw=json.dumps(obj).encode()
+        data=(f'HTTP/1.1 {status} X\r\nContent-Length: {len(raw)}\r\n'
+              'Location: https://other.invalid\r\nRetry-After: 10\r\n\r\n').encode()+raw
+        def open_mock(self):
+            require(self.host=='example.invalid','destination')
+            self.sock=Wire(data)
+        return patch.object(transport.Connection,'connect',open_mock)
+    for status,reason in [(401,'authentication'),(403,'permission'),(404,'catalog_unsupported'),
+                          (302,'redirect'),(429,'rate_limit'),(503,'upstream_503'),(200,'catalog_invalid')]:
+        with reply(status,{}):
+            result=connect.discover(endpoint,secret)
+            require(result['reason']==reason,'catalogue error')
+            if status==429:require(result['retry_after_s']==10,'honour cooldown')
+    with reply(200,{'error':{'code':'invalid_api_key','message':secret}}):
+        result=connect.discover(endpoint,secret)
+        require(result['reason']=='authentication' and secret not in str(result),'in-band credential echo')
+    listing=dict(data=[dict(id=x) for x in ('demo','demo','demo2',secret,'bad\nvalue')])
+    with reply(200,listing),patch.object(Wire,'sendall',autospec=True) as send:
+        require(connect.discover(endpoint,secret)['models']==['demo','demo2'],'listed IDs')
+        wire=b''.join(c.args[1] for c in send.call_args_list)
+        require(wire.startswith(b'GET /v1/models ') and wire.count(secret.encode())==1,'catalogue authorization')
+    with patch.object(connect.sys,'platform','darwin'),patch.object(connect.subprocess,'run') as run:
+        run.return_value=Namespace(returncode=0,stdout=(secret+'\n').encode(),stderr=b'')
+        require(audit.credential('dialog',endpoint)==secret and secret not in str(run.call_args),'dialog secret')
+        require(audit.credential('keychain',endpoint)==secret and endpoint in run.call_args.args[0],'keychain scope')
+        run.return_value=Namespace(returncode=1,stdout=b'',stderr=b'(-128)')
+        try:audit.credential('dialog',endpoint)
+        except connect.Cancelled:pass
+        else:raise AssertionError('cancel ignored')
+    a=Namespace(stage='suite',stages='quick,speed,public,svg',model='claude-fable-5-2',endpoint=endpoint,
+                ids=None,repeat=1,timeout=10,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
+                credential='dialog',out=tmp/'interactive',check_model=True)
+    jobs,info,digest=audit.suite_plan(a)
+    require(len(jobs)==12 and len(set(m['id'] for m,b in jobs))==12,'bounded, distinct jobs')
+    require(info['output_cap']==49152 and jobs[-1][0]['case']=='P1','budget')
+    a.check_model=False
+    require(audit.suite_plan(a)[2]!=digest,'lookup scope bound to plan')
+    a.check_model=True
+    a.model=None
+    with patch.dict(os.environ,{},clear=True),reply(200,listing),patch.object(audit,'dialog',return_value=secret) as hidden, \
+         patch.object(audit,'ask',side_effect=['demo','yes']),patch.object(audit.time,'sleep'), \
+         patch.object(audit,'request',return_value=dict(endpoint=endpoint,model='demo',sec=1,status=200,
+                     verdict='complete',visible_text='sample')) as send,redirect_stdout(StringIO()) as out:
+        require(audit.interactive(a)==0 and hidden.call_count==1 and send.call_count==9,'single input, unsupported public skipped')
+        require(secret not in out.getvalue() and all(secret.encode() not in f.read_bytes() for f in a.out.iterdir()),'private run')
+        decision=json.loads((a.out/'decision.json').read_text())
+        require(decision['model_list_match'] and decision['skipped_stages']==['public'],'scope report')
+    a.out=tmp/'stopped'
+    with patch.object(audit,'request',side_effect=AssertionError('must not charge')), \
+         patch.object(audit,'dialog',return_value=secret),redirect_stdout(StringIO()):
+        with reply(200,dict(data=[dict(id='other')])):
+            require(audit.interactive(a)==6 and not a.out.exists(),'no automatic replacement')
+        with reply(401,{}):require(audit.interactive(a)==6,'auth stop')
+        with reply(404,{}),patch.object(audit,'ask',return_value='no'):
+            try:audit.interactive(a)
+            except connect.Cancelled:pass
+            else:raise AssertionError('ran without confirmation')
+        require(not a.out.exists(),'no output after decline')
+
+
+def test_start_command(tmp):
+    url='https://example.invalid/v1/chat/completions'
+    model='claude-fable-5-2'
+    secret=secrets.token_hex(20)
+    out=tmp/'guided'
+    def local_input(kind,label,choices=(),window=False):
+        return {'address':'https://example.invalid','select':model,'confirm':'yes'}[kind]
+    args=['audit.py','start','--credential','dialog','--stages','quick,speed,public,svg','--out',str(out)]
+    received=dict(endpoint=url,model=model,status=200,sec=1,verdict='complete',visible_text='example')
+    with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),patch.object(audit,'ask',side_effect=local_input), \
+         patch.object(audit,'dialog',return_value=secret) as hidden,patch.object(audit.time,'sleep'), \
+         patch.object(audit,'discover',return_value={'models':[model]}) as lookup, \
+         patch.object(audit,'request',return_value=received) as send,redirect_stdout(StringIO()) as stdout:
+        require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'guided entry')
+        require(send.call_count==12 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
+        require(secret not in stdout.getvalue() and not any(secret.encode() in f.read_bytes() for f in out.iterdir()),'private output')
+        require((out/'report.html').is_file() and (out/'comparison.csv').is_file(),'suite report')
+    env=dict(MODEL_AUDIT_ENDPOINT=url,MODEL_AUDIT_MODEL=model)
+    base=['audit.py','plan','suite','--stages','quick,speed','--check-model']
+    with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',base),redirect_stdout(StringIO()) as plan:
+        audit.main()
+        digest=plan.getvalue().split()[-1]
+    cmd=['audit.py','live',*base[2:],'--credential','env','--send',digest,'--out',str(tmp/'blocked')]
+    with patch.dict(os.environ,env|dict(MODEL_AUDIT_API_KEY=secret),clear=True),patch.object(sys,'argv',cmd), \
+         patch.object(audit,'discover',return_value={'models':['different-model']}), \
+         patch.object(audit,'request',side_effect=AssertionError('model mismatch')),redirect_stdout(StringIO()) as out:
+        require(audit.main()==6 and json.loads(out.getvalue())['skipped']==8,'unattended mismatch')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
@@ -217,6 +320,8 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         test_runner(tmp)
+        with patch.dict(os.environ,{},clear=True):test_connection(tmp)
+        test_start_command(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)
         test_zip64()
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)
@@ -249,7 +354,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · synthetic fixtures + 35 public cases · no network')
+    print('PASS · guided and unattended runners + synthetic fixtures + 35 public cases · no network')
 
 if __name__=='__main__':
     with patch.object(socket,'getaddrinfo',side_effect=AssertionError('offline only')),patch.object(socket.socket,'connect',side_effect=AssertionError('offline only')):

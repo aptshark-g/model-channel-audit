@@ -22,3 +22,4 @@
 !/scripts/transport.py
 !/scripts/verify.py
 !/scripts/diagnosis.py
+!/scripts/connect.py

@@ -13,7 +13,9 @@ import time
 import warnings
 import zipfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from datetime import datetime
+from connect import (normalize,models_url,discover,valid_model,ask,dialog,keychain,
+                     CredentialError,Cancelled,SOURCES)
 import xml.etree.ElementTree as ET
 
 from report import ROOT,write
@@ -84,10 +86,8 @@ def plan(a):
         if not chosen:raise ValueError('没有同型号内置对照。用 find 查题，经确认后指定 --ids 跨型号对比，或提供 --bank。其他阶段可独立执行。')
     if a.cap is not None and not 1<=a.cap<=131072:raise ValueError('输出上限不合法')
     if not 1<=a.repeat<=10 or not 1<=a.timeout<=1800 or not 0<=a.interval<=600:raise ValueError('检查重复次数、间隔和超时')
-    if not re.fullmatch('[a-zA-Z0-9._:/@-]{1,150}',a.model) or redact(a.model)!=a.model:raise ValueError('型号无效')
-    if a.endpoint:
-        u=urlsplit(a.endpoint)
-        if u.scheme!='https' or not u.hostname or u.username is not None or u.query or u.fragment or not u.path.endswith('/chat/completions') or redact(a.endpoint)!=a.endpoint:raise ValueError('请传入明确的 HTTPS Chat Completions 地址')
+    if not valid_model(a.model):raise ValueError('型号无效')
+    if a.endpoint:a.endpoint=normalize(a.endpoint)
     if a.stage=='quick' and (a.repeat!=1 or a.mode!='auto'):raise ValueError('quick 保留两次短题，重复请用 speed 或 recheck')
     if a.stage in ('quick','speed')and a.ids:raise ValueError('快速和测速使用专用短题，自选 ID 请用 recheck')
     if a.repeat*len(chosen)>100:raise ValueError('请先划分小批次')
@@ -133,6 +133,9 @@ def plan(a):
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
               attempts=len(jobs),input_bytes=sum(v['bytes_in'] for v,_ in jobs),output_cap=sum(v['cap']for v,_ in jobs),
               items=[v for v,_ in jobs])
+    if getattr(a,'check_model',False):
+        if not a.endpoint:raise ValueError('核对型号需要目标地址')
+        info['catalog']=models_url(a.endpoint)
     fingerprint=sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
     return jobs,info,fingerprint
 
@@ -198,6 +201,8 @@ def explain(jobs,info,digest):
     for v,_ in jobs:
         print(v['id'],v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
+    if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
+    if info.get('skipped_stages'):print('缺少同型号题，已跳过',info['skipped_stages'])
     print('计划摘要',digest)
 
 def newdir(path):
@@ -212,10 +217,6 @@ class SafeParser(argparse.ArgumentParser):
         self.exit(2,'参数无效，请查看 --help。命令行不接受密钥。\n')
 
 
-class CredentialError(Exception):
-    pass
-
-
 def credential(source, endpoint):
     value=os.environ.pop('MODEL_AUDIT_API_KEY',None)
     bound=os.environ.pop('MODEL_AUDIT_ENDPOINT',None)
@@ -223,8 +224,12 @@ def credential(source, endpoint):
         source='env' if value is not None else 'prompt'
     try:
         if source=='env':
-            if bound!=endpoint or not value:
+            if not bound or normalize(bound)!=endpoint or not value:
                 raise CredentialError('需要运行器注入凭证及完全相符的目标地址。')
+        elif source=='dialog':
+            value=dialog('secret','仅在此输入 API Key，不保存。请核对目标地址。\n'+endpoint)
+        elif source=='keychain':
+            value=keychain(endpoint)
         elif source=='stdin':
             if not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
                 raise CredentialError('只允许受信密钥管理器的管道输入。')
@@ -232,27 +237,119 @@ def credential(source, endpoint):
         elif source=='prompt' and sys.stdin.isatty():
             with warnings.catch_warnings():
                 warnings.simplefilter('error',getpass.GetPassWarning)
-                value=getpass.getpass('仅用于指定 HTTPS 地址的凭证（不保存） ')
+                value=getpass.getpass('仅用于 '+endpoint+' 的凭证（不保存） ')
         else:
             raise CredentialError('缺少安全凭证来源，请使用运行器秘密注入或本地隐藏输入。')
     except (OSError,EOFError,UnicodeError,getpass.GetPassWarning,AttributeError,ValueError):
         raise CredentialError('安全凭证输入不可用。') from None
-    if not value or not re.fullmatch(r'[!-~]{1,4096}',value):
+    if not value or not re.fullmatch(r'[!-~]{1,4096}',value) or value in endpoint:
         raise CredentialError('凭证格式无效。')
     return value
 
 
+def stages_for_suite(value):
+    stages=value.split(',')
+    if not stages or len(set(stages))!=len(stages) or set(stages)-{'quick','speed','public','svg'}:
+        raise ValueError('组合阶段仅接受 quick,speed,public,svg 的无重复子集')
+    return stages
+
+
+def suite_plan(a):
+    if not valid_model(a.model):raise ValueError('请指定完整的模型 ID')
+    stages=stages_for_suite(a.stages)
+    if a.ids is not None or a.cap is not None or a.repeat!=1 or a.mode!='auto' or BANK:
+        raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
+    jobs=[]
+    skipped=[]
+    for stage in stages:
+        if stage=='public' and not any(model_match(a.model,v['public_model']) for v in catalog().values()):
+            skipped.append(stage)
+            continue
+        opts=argparse.Namespace(**vars(a))
+        opts.stage=stage
+        opts.ids='P1' if stage=='svg' else None
+        batch,_,_=plan(opts)
+        for meta,body in batch:
+            meta['id']=f"{len(jobs)+1:03d}-{stage}-{meta['case']}"
+            jobs.append((meta,body))
+    if not jobs:raise ValueError('没有同型号内置对照，未发送测试。请单独选择其他阶段。')
+    info=dict(endpoint=a.endpoint,model=a.model,stage='suite',stages=stages,skipped_stages=skipped,
+              timeout=a.timeout,interval=a.interval,attempts=len(jobs),items=[m for m,_ in jobs],
+              input_bytes=sum(m['bytes_in'] for m,_ in jobs),output_cap=sum(m['cap'] for m,_ in jobs))
+    if a.check_model:info['catalog']=models_url(a.endpoint)
+    return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
+
+
+def early_stop(reason,step,code=5,count=0,**details):
+    data=dict(reason=reason,action='stop',exit_code=code,attempted=0,skipped=count,
+              stopped=True,automatic_retry=False,next_step=step)
+    data.update(details)
+    print(json.dumps(data,ensure_ascii=False),flush=True)
+    return code
+
+
+def catalogue(endpoint,token,model=None,count=0,manual=False):
+    data=discover(endpoint,token)
+    if 'models' not in data:
+        if manual and data['reason']=='catalog_unsupported':return None
+        code=4 if data.get('action')=='cooldown' else 6
+        return early_stop(data.pop('reason'),data.pop('next_step'),code,count,phase='models',**data)
+    if model and model not in data['models']:
+        return early_stop('model_not_listed','目录未列出指定型号。核对完整 ID、权限与渠道映射，未尝试其他型号。',
+                          6,count,phase='models',available=len(data['models']),
+                          candidates=difflib.get_close_matches(model,data['models'],n=4,cutoff=.65))
+    return data['models']
+
+
 def live(a,jobs,info,digest):
-    if not a.endpoint or digest!=a.send:raise ValueError('先用完整地址预览，核对计划摘要')
-    try:
-        secret=credential(a.credential,a.endpoint)
-        if secret in json.dumps(jobs,ensure_ascii=False) or secret in json.dumps(info,ensure_ascii=False):
-            raise CredentialError('凭证与计划内容重叠，拒绝发送或写出。')
-    except CredentialError as exc:
-        print(json.dumps(dict(reason='credential_required',action='stop',exit_code=5,
-              attempted=0,skipped=len(jobs),stopped=True,automatic_retry=False,
-              next_step=str(exc)+' 禁止生成临时脚本、文件或伪终端。'),ensure_ascii=False))
-        return 5
+    if not a.endpoint or digest!=a.send:raise ValueError('先用目标地址预览，核对计划摘要')
+    if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
+    try:secret=credential(a.credential,a.endpoint)
+    except CredentialError as exc:return early_stop('credential_required',str(exc),5,len(jobs))
+    if info.get('catalog'):
+        result=catalogue(a.endpoint,secret,a.model,len(jobs))
+        if isinstance(result,int):return result
+    return execute(a,jobs,info,secret)
+
+
+def interactive(a):
+    window=a.credential=='dialog' or not sys.stdin.isatty()
+    if not a.endpoint:
+        if os.environ.get('MODEL_AUDIT_API_KEY') or a.credential=='env':
+            raise CredentialError('注入凭证必须同时绑定目标地址。')
+        a.endpoint=normalize(ask('address','只填写 HTTPS API 地址，请勿在此输入 Key。',window=window))
+    if a.model and not valid_model(a.model):raise ValueError('型号无效')
+    stages_for_suite(a.stages)
+    if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
+    if a.credential=='auto' and window and 'MODEL_AUDIT_API_KEY' not in os.environ:
+        a.credential='dialog'
+    secret=credential(a.credential,a.endpoint)
+    models=catalogue(a.endpoint,secret,a.model,manual=True)
+    if isinstance(models,int):return models
+    if models is None:
+        a.check_model=False
+        print('该接口不支持模型目录，型号未核验。')
+        if not a.model:
+            a.model=ask('model','模型目录不可用，仅填写已经确认的完整模型 ID。不确定请取消。',window=window)
+            if not valid_model(a.model):raise ValueError('型号无效')
+    elif not a.model:
+        a.model=ask('select','从该地址的目录选择测试型号',models,window)
+        if a.model not in models:return early_stop('model_not_listed','所选型号不在目录中，已停止。',6)
+    if secret in a.model or secret in a.endpoint:raise CredentialError('凭证与目标信息重叠。')
+    jobs,info,digest=suite_plan(a)
+    explain(jobs,info,digest)
+    label=(f"目标 {a.endpoint}\n型号 {a.model}\n执行 "+', '.join(dict.fromkeys(m['stage'] for m,_ in jobs))+
+           f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
+           "\n服务方可能收费。确认运行？终端请键入 yes。")
+    if models is None:label='模型目录不可用，以下指定型号未经核验。\n'+label
+    if info['skipped_stages']:label='已跳过缺少同型号题的 public。\n'+label
+    if ask('confirm',label,window=window)!='yes':raise Cancelled()
+    return execute(a,jobs,info,secret)
+
+
+def execute(a,jobs,info,secret):
+    if secret in json.dumps(jobs,ensure_ascii=False) or secret in json.dumps(info,ensure_ascii=False):
+        return early_stop('credential_required','凭证与计划内容重叠，拒绝发送或写出。',5,len(jobs))
     out=newdir(a.out)
     (out/'plan.json').write_text(json.dumps(info,ensure_ascii=False,indent=2))
     rows=[]
@@ -302,6 +399,7 @@ def live(a,jobs,info,digest):
     finally:
         secret=None
         decision=dict(reason=reason,exit_code=code,attempted=len(rows),skipped=len(jobs)-len(rows),
+                      output=str(out),model_list_match=bool(info.get('catalog')),skipped_stages=info.get('skipped_stages',[]),
                       stopped=bool(code),automatic_retry=False)
         if rows:
             decision.update({k:rows[-1].get(k) for k in ('cause','action','next_step','retry_after_s')})
@@ -320,9 +418,22 @@ def main():
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=50)
     h=sub.add_parser('show');h.add_argument('case');h.add_argument('--full',action='store_true')
     r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True,action='append');r.add_argument('--prefix',default='')
+    listing=sub.add_parser('models')
+    listing.add_argument('--endpoint')
+    listing.add_argument('--credential',choices=SOURCES,default='auto')
+    guided=sub.add_parser('start')
+    guided.add_argument('--stages',default='quick')
+    guided.add_argument('--model')
+    guided.add_argument('--endpoint')
+    guided.add_argument('--credential',choices=SOURCES,default='auto')
+    guided.add_argument('--out')
+    guided.set_defaults(stage='suite',ids=None,repeat=1,mode='auto',cap=None,effort='auto',
+                        no_usage=False,interval=2,timeout=210,check_model=True)
     for name in ['plan','live']:
         cp=sub.add_parser(name)
-        cp.add_argument('stage',choices=STAGES);cp.add_argument('--model',required=True)
+        cp.add_argument('stage',choices=STAGES+('suite',));cp.add_argument('--model')
+        cp.add_argument('--stages')
+        cp.add_argument('--check-model',action='store_true')
         cp.add_argument('--endpoint');cp.add_argument('--ids');cp.add_argument('--repeat',type=int,default=1)
         cp.add_argument('--cap',type=int);cp.add_argument('--effort',choices=['auto','default','low','medium','high'],default='auto')
         cp.add_argument('--mode',choices=['auto','SSE','JSON'],default='auto')
@@ -332,11 +443,28 @@ def main():
         if name=='live':
             cp.add_argument('--send',required=True)
             cp.add_argument('--out',required=True)
-            cp.add_argument('--credential',choices=('auto','prompt','env','stdin'),default='auto')
+            cp.add_argument('--credential',choices=SOURCES,default='auto')
     for name in ['find','show','plan','live']:
         sub.choices[name].add_argument('--bank',type=Path)
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
+    if a.cmd in ('models','start','plan','live'):
+        address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
+        a.endpoint=normalize(address) if address else None
+        if a.cmd=='models':
+            if not a.endpoint:raise ValueError('请提供模型 API 的 HTTPS 地址')
+            result=catalogue(a.endpoint,credential(a.credential,a.endpoint))
+            if isinstance(result,int):return result
+            print(json.dumps(dict(models=result,attempted=0),ensure_ascii=False))
+            return 0
+        if not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
+            binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
+            if binding and normalize(binding)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
+        if a.cmd=='start':
+            if not a.out:a.out=Path.home()/'model-audits'/datetime.now().strftime('run-%Y%m%d-%H%M%S-%f')
+            return interactive(a)
+        if not a.model:raise ValueError('需要准确型号，可先用 models 查询或通过 start 选择')
+        if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('suite 必须明确指定 --stages，其他阶段请勿传该参数')
     if a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]
         for v in recs[:a.limit]:print(v['id'],v.get('public_model') or v.get('model','—'),v['stage'],v['task'],v.get('source_id',''),v.get('url')or'本地自拟')
@@ -354,10 +482,12 @@ def main():
         write(out,rows,'本地数据复核 · 无模型调用')
         print(out/'report.html',len(rows),'笔')
     else:
-        jobs,info,digest=plan(a)
+        jobs,info,digest=suite_plan(a) if a.stage=='suite' else plan(a)
         if a.cmd=='live':return live(a,jobs,info,digest)
         explain(jobs,info,digest)
 if __name__=='__main__':
     try:sys.exit(main())
+    except CredentialError as exc:sys.exit(early_stop('credential_required',str(exc)))
+    except (Cancelled,KeyboardInterrupt):sys.exit(early_stop('cancelled','用户已取消，未发送测试请求。',130))
     except (KeyError,ValueError,FileExistsError) as exc:sys.exit(redact(str(exc)))
 

@@ -1,0 +1,185 @@
+"""Local input and a single bounded, same-origin model catalogue request."""
+import http.client
+import json
+import re
+import ssl
+import socket
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+from diagnosis import diagnose
+from transport import Connection,redact
+
+SOURCES=('auto','env','prompt','stdin','dialog','keychain')
+MAX_LIST=2*1024*1024
+MODEL=re.compile(r'[a-zA-Z0-9._:/@-]{1,150}')
+
+
+class CredentialError(Exception):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def normalize(address):
+    invalid='请输入 HTTPS 站点、以 /v1 结尾的 API 根路径或完整 Chat Completions 地址。勿输入令牌或控制台网址。'
+    if not address or not re.fullmatch(r'[!-~]{1,1024}',address) or any(ch in address for ch in '\\?#%') or redact(address)!=address:
+        raise ValueError(invalid)
+    try:
+        url=urlsplit(address)
+        port=url.port
+        host=url.hostname
+    except ValueError:
+        raise ValueError(invalid) from None
+    if (url.scheme!='https' or not host or url.username is not None or port==0 or url.netloc.endswith(':')
+            or not re.fullmatch(r'[a-z0-9.:-]+',host) or '..' in host):
+        raise ValueError(invalid)
+    authority='['+host+']' if ':' in host else host
+    if url.netloc.lower()!=authority+(':'+str(port) if port else ''):raise ValueError(invalid)
+    if port and port!=443:authority+=':'+str(port)
+    path=url.path.removesuffix('/')
+    if path and (not re.fullmatch(r'(?:/[A-Za-z0-9._~-]+)+',path) or set(path.split('/'))&{'.','..'}):
+        raise ValueError(invalid)
+    if not path:path='/v1'
+    if path.endswith('/v1'):path+='/chat/completions'
+    if not path.endswith('/chat/completions'):raise ValueError(invalid)
+    return 'https://'+authority+path
+
+
+def models_url(endpoint):
+    return normalize(endpoint).removesuffix('/chat/completions')+'/models'
+
+
+def valid_model(value):
+    return isinstance(value,str) and MODEL.fullmatch(value) and redact(value)==value and not value.lower().startswith('sk-')
+
+
+def discover(endpoint,token):
+    """GET only. No redirects, cookies, local proxy configuration or saved catalogue."""
+    url=urlsplit(models_url(endpoint))
+    conn=Connection(url.hostname,url.port,timeout=15,context=ssl.create_default_context())
+    conn.metrics={}
+    conn.deadline=time.monotonic()+15
+    def stop(reason,step,status=None,action='stop',wait=None):
+        return dict(reason=reason,next_step=step,status=status,action=action,retry_after_s=wait)
+    try:
+        conn.connect()
+        sock=conn.sock
+        conn.request('GET',url.path,headers={'Authorization':'Bearer '+token,'Accept':'application/json',
+                                            'Accept-Encoding':'identity','Connection':'close'})
+        response=conn.getresponse()
+        status=response.status
+        if 300<=status<400:return stop('redirect','模型目录发生重定向，未转发凭证。请核对服务地址。',status)
+        if status in (404,405,501):
+            return stop('catalog_unsupported','该路径不提供模型目录。请核对路径，或给出已确认的完整型号进行单独预览。',status)
+        data=bytearray()
+        while not response.isclosed():
+            left=conn.deadline-time.monotonic()
+            if left<=0:raise TimeoutError()
+            sock.settimeout(left)
+            piece=response.read1(65536)
+            if not piece:break
+            data.extend(piece)
+            if len(data)>MAX_LIST:return stop('catalog_oversized','模型目录超过安全读取上限。',status)
+        if response.length:return stop('catalog_incomplete','模型目录传输中断。',status)
+        try:obj=json.loads(data)
+        except (ValueError,RecursionError):obj=None
+        err=obj.get('error') if isinstance(obj,dict) else None
+        if status!=200 or err:
+            fields=err if isinstance(err,dict) else {}
+            d=diagnose(dict(status=status,verdict='inband_error',error_code=fields.get('code') or fields.get('type'),
+                            error=fields.get('message'),retry_after=response.getheader('Retry-After')))
+            return stop(d['category'],d['next_step'],status,d['action'],d['retry_after_s'])
+        entries=obj.get('data') if isinstance(obj,dict) else None
+        if not isinstance(entries,list):return stop('catalog_invalid','返回内容不是兼容的模型清单。',status)
+        names=set()
+        for item in entries:
+            name=item.get('id') if isinstance(item,dict) else None
+            if valid_model(name) and not name.startswith('-') and token not in name:names.add(name)
+        if not names:return stop('catalog_empty','未列出可安全使用的型号，请核对令牌权限和分组。',status)
+        return dict(status=status,models=sorted(names))
+    except (OSError,http.client.HTTPException) as exc:
+        failure=('tls' if isinstance(exc,ssl.SSLError) else 'dns' if isinstance(exc,socket.gaierror)
+                 else 'timeout' if isinstance(exc,TimeoutError) else 'disconnect')
+        d=diagnose(dict(verdict=failure))
+        return stop(d['category'],d['next_step'])
+    finally:conn.close()
+
+
+# Static AppleScript only. Non-secret labels and choices are separate arguments.
+DIALOG='''on run argv
+    set kind to item 1 of argv
+    set labelText to item 2 of argv
+    set titleText to "Model Channel Audit"
+    if kind is "select" then
+        set selectedItems to choose from list (items 3 thru -1 of argv) with title titleText with prompt labelText
+        if selectedItems is false then return ""
+        return item 1 of selectedItems
+    end if
+    if kind is "confirm" then
+        display dialog labelText with title titleText buttons {"Cancel", "Run"} default button "Cancel" cancel button "Cancel"
+        return "yes"
+    end if
+    if kind is "secret" then
+        return text returned of (display dialog labelText with title titleText default answer "" with hidden answer)
+    end if
+    return text returned of (display dialog labelText with title titleText default answer "")
+end run'''
+
+
+def dialog(kind,label,choices=()):
+    try:
+        if sys.platform=='darwin':
+            p=subprocess.run(['/usr/bin/osascript','-e',DIALOG,'--',kind,label,*choices],
+                             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
+            if p.returncode and b'-128' in p.stderr:raise Cancelled()
+            if p.returncode:raise CredentialError('本机系统对话框不可用，请在交互终端执行。')
+            value=p.stdout.decode().rstrip('\r\n')
+        else:
+            import tkinter as tk
+            from tkinter import messagebox,simpledialog
+            root=tk.Tk()
+            root.withdraw()
+            try:
+                if kind=='confirm':
+                    value='yes' if messagebox.askyesno('Model Channel Audit',label,parent=root,default='no') else ''
+                else:
+                    if choices:label+='\n'+'\n'.join(choices[:12])+'\n输入完整型号 ID'
+                    value=simpledialog.askstring('Model Channel Audit',label,parent=root,
+                                                 show='*' if kind=='secret' else '',initialvalue='')
+            finally:root.destroy()
+    except (Cancelled,CredentialError):raise
+    except Exception:
+        raise CredentialError('无法打开本地窗口。请在本机交互终端运行或使用受信运行器。') from None
+    if not value:raise Cancelled()
+    return value
+
+
+def keychain(endpoint):
+    if sys.platform!='darwin':raise CredentialError('钥匙串入口仅支持 macOS。')
+    try:
+        p=subprocess.run(['/usr/bin/security','find-generic-password','-s','model-channel-audit',
+                          '-a',endpoint,'-w'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=45)
+        if p.returncode:raise CredentialError('未取得该完整接口对应的钥匙串条目。')
+        return p.stdout.decode('ascii').rstrip('\r\n')
+    except (OSError,UnicodeError,subprocess.TimeoutExpired):
+        raise CredentialError('无法安全读取指定的钥匙串条目。') from None
+
+
+def ask(kind,label,choices=(),window=False):
+    if window or not sys.stdin.isatty():
+        return dialog(kind,label,choices)
+    if choices:
+        for i,name in enumerate(choices,1):print(i,name)
+        label+='\n选择序号或输入完整 ID'
+    try:value=input(label+' ').strip()
+    except EOFError:raise Cancelled() from None
+    if not value:raise Cancelled()
+    if choices and value not in choices and value.isdecimal() and len(value)<=6 and 1<=int(value)<=len(choices):
+        return choices[int(value)-1]
+    return value

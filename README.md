@@ -15,13 +15,19 @@ python3 -B "$S/scripts/verify.py"
 python3 -B "$S/scripts/audit.py" plan quick --model example
 ```
 
-自检覆盖合成用例和内置的 35 道 Kaggle 公开题。预览不联网，不要求密钥。仅显式执行 `audit.py live` 才会调用付费模型。
+自检覆盖合成用例和内置的 35 道 Kaggle 公开题。预览不联网，不要求密钥。只有 start 确认后或 live 校验计划后才会调用付费模型。
 
-## WorkBuddy 和其他 Agent
+## 一句话交给 Luna 或 WorkBuddy
 
-可直接交给 Agent 的任务描述如下。将地址与型号改为实际值，凭证单独配置。
+> 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和一张鹈鹕 SVG 的预算。完成后给我对照报告。
 
-> 使用 model-channel-audit 对指定 HTTPS Chat Completions 地址和模型做 quick 预览。已有实测授权和运行器安全凭证时按原预算执行，异常按 decision.json 停止并给出排障建议。没有安全凭证时只给预览。不得自行写脚本、存密钥或重试。
+桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认运行两笔 quick，可用 --stages quick,speed,public,svg 明确选择组合测试。
+
+```sh
+python3 -B "$S/scripts/audit.py" start
+```
+
+start 先向同一地址发一次模型目录请求，用户确认前不会发送推理请求。窗口输入在 macOS 使用系统对话框，其他桌面系统需要 Python Tk。无桌面时可使用本机交互终端。请勿把 Key 放入聊天、命令行或脚本。
 
 [无人值守运行说明](references/stages.md#凭证与无人值守运行)涵盖按目标绑定的秘密注入和管道输入。已有结果可直接用 offline，不必重新消费。遇到 503 先看错误码和响应证据，[分清 New API 无渠道、选渠异常和一般服务故障](references/stages.md#new-api-与兼容网关排障)。本地 diagnostics.csv 和反馈草稿含私有运行标识，外发前请筛选。
 

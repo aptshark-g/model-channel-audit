@@ -59,20 +59,36 @@ python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --other "$D/b/re
 
 live 每笔输出 JSON，结束写 decision.json。退出 0 表示完成计划，答题仍可能有误。3 表示异常停止，4 表示需冷却，130 表示取消。不要让外层调度器因非零退出自动重跑。保留失败证据，禁止自动更换型号、渠道、凭证、地址或扩大预算。
 
-## 凭证与无人值守运行
-
-先用 plan 预览。下面的 S 是安装目录，ENDPOINT 是用户批准的完整 HTTPS 地址，MODEL 是准确型号，DIGEST 是相同参数的计划摘要，OUT 是新的私有目录。只有对应短测已获准且运行器能向 live 子进程安全注入两个变量时，才运行第二条。
+## 本机引导与型号核对
 
 ```sh
-python3 -B "$S/scripts/audit.py" plan quick --endpoint "$ENDPOINT" --model "$MODEL"
-python3 -B "$S/scripts/audit.py" live quick --endpoint "$ENDPOINT" --model "$MODEL" --send "$DIGEST" --out "$OUT" --credential env
+python3 -B "$S/scripts/audit.py" start
+python3 -B "$S/scripts/audit.py" models --endpoint "$URL" --credential dialog
+python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,public,svg --credential dialog
+```
+
+三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认仅 quick。组合命令按列出的先后顺序运行，各阶段不重复，最多 2 笔 quick、6 笔 speed、3 笔同型号 public 和 1 笔 SVG 鹈鹕 P1。没有同型号样本时仅跳过 public。独立 svg 阶段仍为四笔。组合使用一次凭证，首个异常沿用停止规则。
+
+只接受 HTTPS。站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时仅把末尾 /chat/completions 换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
+
+start 在确认计费计划前先发一次目录 GET，取消不再发推理请求。收到 404、405 或 501 可在本机确认已知型号，结果会标明目录未核验。其他目录拒绝、超时、空清单、格式错误或指定型号不在清单时不发推理请求。候选仅供核对。模型目录可见、实际可调用和真实模型身份需要分别核实。
+
+## 凭证与无人值守运行
+
+先用 plan 离线预览。只有取得对应范围的实测授权后才用 live，DIGEST 须是完全相同计划的摘要。下例适用于已授权一次目录核对与四项测试的场景，省略两处 --check-model 可限定为仅发推理请求。OUT 是新的私有目录。
+
+```sh
+python3 -B "$S/scripts/audit.py" plan suite --stages quick,speed,public,svg --endpoint "$URL" --model "$MODEL" --check-model
+python3 -B "$S/scripts/audit.py" live suite --stages quick,speed,public,svg --endpoint "$URL" --model "$MODEL" --check-model --credential env --send "$DIGEST" --out "$OUT"
 ```
 
 | 入口 | 约束 |
 | --- | --- |
-| auto | 默认。有 MODEL_AUDIT_API_KEY 则核对绑定地址，否则仅在交互终端隐藏输入 |
-| env | 运行器秘密库在单次执行时注入 MODEL_AUDIT_API_KEY，另绑定 MODEL_AUDIT_ENDPOINT，必须与批准的完整地址逐字相同。地址不匹配直接停止 |
-| prompt | 由用户在本机终端隐藏输入，不能关闭回显时停止 |
-| stdin | 仅由用户授权的密钥管理器向标准输入管道输出一行，禁止普通文件重定向、明文命令、脚本拼接和 here-document。程序能检查管道类型，调用方仍须核实来源和对应目标 |
+| auto | 有 MODEL_AUDIT_API_KEY 时核对绑定地址，否则终端隐藏输入。start 在无终端时还会尝试桌面窗口 |
+| dialog | macOS 调用系统隐藏输入框，其他有桌面的系统使用 Python Tk。需要能够显示窗口。禁止由 Agent 代填或截取密钥 |
+| prompt | 用户在本机交互终端隐藏输入，无法关闭回显时停止 |
+| keychain | 仅 macOS。显式授权后读取现有通用密码条目，服务名为 model-channel-audit，账户名为规范化的完整 Chat Completions URL。无写入、无遍历 |
+| env | 由运行器仅向当前命令注入 MODEL_AUDIT_API_KEY 和 MODEL_AUDIT_ENDPOINT。地址规范化后必须相同。可选 MODEL_AUDIT_MODEL 仅在地址绑定匹配时使用 |
+| stdin | 仅允许用户授权的密钥管理器通过管道传入一行。程序能检查管道类型，调用方仍须确认来源。禁止普通文件重定向、明文命令和临时脚本 |
 
-仅将凭证交给可信的单次进程。禁止全局导出、命令跟踪、输出运行环境和故障时打印密钥。代码不会读取本地凭证文件。退出 5 时从标准输出读取 credential_required，未创建实测目录。退出 2 表示命令参数解析错误。失效、禁用、余额或权限问题均由用户或供应方处理，不自行改配置。
+禁止全局导出、命令跟踪和打印环境。预览及题库准备不注入密钥。目录失败和凭证缺失时查看标准输出，可能尚未创建结果目录。退出 2 为命令参数解析失败，5 为凭证不可用，6 为目录或型号核验未通过。收到限流仍以 4 退出。没有桌面且无受信凭证来源时只做离线预览。工具不搜寻宿主的私有配置。
