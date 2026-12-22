@@ -51,14 +51,16 @@ def normalize(address,api=None):
     return 'https://'+authority+path
 
 
+def unique_fields(pairs):
+    if len(dict(pairs))!=len(pairs):raise ValueError()
+    return dict(pairs)
+
+
 def parse_connection(raw,api=None,expected=None):
     """Only the three New API export fields. Never echo malformed input."""
-    def unique(pairs):
-        if len(dict(pairs))!=len(pairs):raise ValueError()
-        return dict(pairs)
     try:
         if not isinstance(raw,str) or len(raw)>8192:raise ValueError()
-        obj=json.loads(raw,object_pairs_hook=unique)
+        obj=json.loads(raw,object_pairs_hook=unique_fields)
         if not isinstance(obj,dict) or set(obj)!={'_type','url','key'} or obj['_type']!='newapi_channel_conn':
             raise ValueError()
         secret=obj['key']
@@ -69,6 +71,30 @@ def parse_connection(raw,api=None,expected=None):
     except (ValueError,TypeError,RecursionError):
         raise CredentialError('连接信息格式无效、密钥已掩码或目标地址不匹配，未发送请求。') from None
     return target,secret
+
+
+def parse_context(raw):
+    """Parse a runner-selected, single-task object, never an entire transcript."""
+    try:
+        if not raw or len(raw)>16384:raise ValueError()
+        obj=json.loads(raw,object_pairs_hook=unique_fields)
+        if not isinstance(obj,dict) or not obj:raise ValueError()
+        if '_type' in obj:obj={'connection':obj}
+        allowed={'url','endpoint','model','api','stages','key','connection'}
+        if set(obj)-allowed or {'url','endpoint'}<=set(obj):raise ValueError()
+        if 'connection' in obj and 'key' in obj:raise ValueError()
+        if 'url' in obj:obj['endpoint']=obj.pop('url')
+        if isinstance(obj.get('stages'),list):obj['stages']=','.join(obj['stages'])
+        if isinstance(obj.get('connection'),dict):obj['connection']=json.dumps(obj['connection'])
+        if any(not isinstance(v,str) or not v for v in obj.values()):raise ValueError()
+        if 'api' in obj and obj['api'] not in ROUTES:raise ValueError()
+        if 'model' in obj and not valid_model(obj['model']):raise ValueError()
+        if 'key' in obj:
+            if 'endpoint' not in obj or '*' in obj['key'] or not re.fullmatch(r'[!-~]{1,4096}',obj['key']):
+                raise ValueError()
+        return obj
+    except (ValueError,TypeError,RecursionError):
+        raise CredentialError('运行上下文无效。只接收单一目标的结构化字段，密钥必须绑定地址。') from None
 
 
 def models_url(endpoint):

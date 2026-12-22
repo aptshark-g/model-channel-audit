@@ -17,7 +17,13 @@ python3 -B "$S/scripts/audit.py" plan quick --model example
 
 自检覆盖合成用例和内置的 35 道 Kaggle 公开题。预览不联网，不要求密钥。只有 start 确认后或 live 校验计划后才会调用付费模型。
 
-## 一句话交给 Luna 或 WorkBuddy
+## 当前消息和会话上下文
+
+> 使用 model-channel-audit，沿用本轮我刚才指定的接口和型号，做两笔快测。已有安全绑定凭证直接使用，缺什么再问我。
+
+Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感参数直接带入，避免重复填写。宿主支持受保护的上下文传递时，可通过 [MODEL_AUDIT_CONTEXT 或 --context-stdin](references/stages.md#运行上下文) 提供一次性凭证和 New API 连接。进程不会扫描历史聊天。若宿主只有普通文本命令入口，用户在本机隐藏框仅补密钥即可。
+
+## 需要桌面引导时
 
 > 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和一张鹈鹕 SVG 的预算。完成后给我对照报告。
 

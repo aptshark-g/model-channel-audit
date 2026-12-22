@@ -61,6 +61,8 @@ live 每笔输出 JSON，结束写 decision.json。退出 0 表示完成计划�
 
 ## 本机引导与型号核对
 
+优先传入本次用户已明确指定的参数。以下三个例子用于缺少凭证时的人工引导，已知型号加上 --model，不需要用户重新选择。
+
 ```sh
 python3 -B "$S/scripts/audit.py" start
 python3 -B "$S/scripts/audit.py" models --endpoint "$URL" --credential dialog
@@ -72,6 +74,19 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,pu
 只接受 HTTPS。默认站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时把相应接口后缀换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
 
 start 在确认计费计划前先发一次目录 GET，取消不再发推理请求。收到 404、405 或 501 可在本机确认已知型号，结果会标明目录未核验。其他目录拒绝、超时、空清单、格式错误或指定型号不在清单时不发推理请求。候选仅供核对。模型目录可见、实际可调用和真实模型身份需要分别核实。
+
+## 运行上下文
+
+当前消息和本轮会话由 Agent 理解。Python 进程不读取聊天数据库。Luna、WorkBuddy 等宿主不需要专用插件就能把非敏感字段作为普通参数传入。下面的例子只展示结构，不提供实际地址和密钥。
+
+```json
+{"url":"https://example.invalid","model":"example-model","api":"responses","stages":["quick","speed"]}
+```
+
+- 若运行器支持受保护输入，可把本次任务的单个 JSON 对象注入 MODEL_AUDIT_CONTEXT，或给 start、models、plan、live 带上 --context-stdin，由宿主把单行 JSON 写到进程的匿名管道。二者二选一，不能用普通文件重定向，也不要把 JSON 写在命令参数中。若无此能力，可直接传非敏感命令参数，凭证走已有安全入口。不要把整段会话或多个候选连接传进程序。
+- 允许 url 或 endpoint、model、api、stages，外加可选的 key 或 connection。key 与地址须成对。connection 可以是完整 newapi_channel_conn 对象或其 JSON 字符串，也可直接传该三字段对象。不要同时给两种凭证。仅给预览传非敏感字段。已有地址绑定的原始 Key 也可在 live 时经 --credential stdin 传入，不能和 --context-stdin 共用管道。
+- start 接受缺字段的上下文并向用户补问，默认 quick。安全上下文带密钥时只确认目标和预算，不重新录入。plan suite 和 live suite 可使用上下文的 stages 字符串或数组。上下文不得含 send、out、授权开关或额外指令。实测摘要仍需由命令参数单独传入。同一字段在命令与上下文中冲突时拒绝执行。若用户明确改变目标，宿主须先移除旧目标及旧凭证。
+- 用例一，用户先给站点和型号，下一条说“测刚才的”。Agent 复用地址与型号，只补安全凭证。用例二，用户已授权完整连接、型号和两笔快测。Agent 先离线 plan quick，使用同一目标的受保护凭证执行 live quick，不打开输入框。用例三，用户给了两个不同站点的连接却没说选哪个。先确认目标，不试探性发送。
 
 ## 连接导入
 

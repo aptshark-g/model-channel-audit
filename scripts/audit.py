@@ -14,7 +14,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from datetime import datetime
-from connect import (parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
+from connect import (parse_context,parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
                      CredentialError,Cancelled,SOURCES)
 import xml.etree.ElementTree as ET
 
@@ -256,6 +256,46 @@ def stages_for_suite(value):
     return stages
 
 
+def task_context(a):
+    raw=os.environ.pop('MODEL_AUDIT_CONTEXT',None)
+    if a.context_stdin:
+        if raw is not None or getattr(a,'credential',None)=='stdin':
+            raise CredentialError('请选择一个上下文输入源，管道不能兼作两次输入。')
+        try:
+            if not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):raise ValueError()
+            raw=sys.stdin.buffer.readline(16386).decode('utf-8').rstrip('\r\n')
+        except (ValueError,OSError,AttributeError,UnicodeError):
+            raise CredentialError('上下文需要运行器的受保护管道，拒绝普通文件或终端重定向。') from None
+    if raw is None:return None
+    ctx=parse_context(raw)
+    if a.api and ctx.get('api',a.api)!=a.api:raise CredentialError('请求协议与上下文不一致。')
+    a.api=a.api or ctx.get('api')
+    targets=[normalize(v,a.api) for v in (a.endpoint,ctx.get('endpoint')) if v]
+    secret=ctx.get('key')
+    if 'connection' in ctx:
+        endpoint,secret=parse_connection(ctx['connection'],a.api,targets[0] if targets else None)
+        targets.append(endpoint)
+    if len(set(targets))>1:raise CredentialError('目标地址与上下文不一致，未使用任何凭证。')
+    if targets:a.endpoint=targets[0]
+    if secret:
+        if secret in a.endpoint or secret in (ctx.get('model') or '') or secret in (getattr(a,'model',None) or ''):
+            raise CredentialError('凭证与目标信息重叠。')
+        if (getattr(a,'connection',False) or 'MODEL_AUDIT_API_KEY' in os.environ
+                or getattr(a,'credential','auto') not in ('auto','dialog')):
+            raise CredentialError('存在多个凭证来源，请保留一个。')
+    if a.cmd!='models':
+        if a.model and ctx.get('model',a.model)!=a.model:raise CredentialError('指定型号与上下文不一致。')
+        a.model=a.model or ctx.get('model')
+        if 'stages' in ctx:
+            stages=ctx['stages']
+            if a.stage=='suite':
+                stages_for_suite(stages)
+                if a.stages and a.stages!=stages:raise CredentialError('测试范围与上下文不一致。')
+                a.stages=stages
+            elif a.stage!=stages:raise CredentialError('阶段与上下文不一致。')
+    return secret
+
+
 def suite_plan(a):
     if not valid_model(a.model):raise ValueError('请指定完整的模型 ID')
     stages=stages_for_suite(a.stages)
@@ -311,10 +351,10 @@ def catalogue(endpoint,token,model=None,count=0,manual=False):
     return data['models']
 
 
-def live(a,jobs,info,digest):
+def live(a,jobs,info,digest,context_key=None):
     if not a.endpoint or digest!=a.send:raise ValueError('先用目标地址预览，核对计划摘要')
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
-    try:secret=credential(a.credential,a.endpoint)
+    try:secret=context_key or credential(a.credential,a.endpoint)
     except CredentialError as exc:return early_stop('credential_required',str(exc),5,len(jobs))
     if info.get('catalog'):
         result=catalogue(a.endpoint,secret,a.model,len(jobs))
@@ -342,7 +382,7 @@ def import_connection(a,window):
     return target,secret
 
 
-def interactive(a):
+def interactive(a,context_key=None):
     window=a.credential=='dialog' or not sys.stdin.isatty()
     importing=getattr(a,'connection',False)
     if not a.endpoint and not importing:
@@ -354,7 +394,11 @@ def interactive(a):
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     if a.credential=='auto' and window and 'MODEL_AUDIT_API_KEY' not in os.environ:
         a.credential='dialog'
-    if importing:
+    if context_key:
+        secret=context_key
+        if ask('confirm','已收到本次任务绑定的凭证。请确认目录地址及推理目标。\n'+models_url(a.endpoint)+
+               '\n'+a.endpoint+'\n终端输入 yes。',window=window)!='yes':raise Cancelled()
+    elif importing:
         a.endpoint,secret=import_connection(a,window)
     else:
         secret=credential(a.credential,a.endpoint)
@@ -456,7 +500,7 @@ def main():
     listing.add_argument('--endpoint')
     listing.add_argument('--credential',choices=SOURCES,default='auto')
     guided=sub.add_parser('start')
-    guided.add_argument('--stages',default='quick')
+    guided.add_argument('--stages')
     guided.add_argument('--model')
     guided.add_argument('--endpoint')
     guided.add_argument('--credential',choices=SOURCES,default='auto')
@@ -483,9 +527,11 @@ def main():
         sub.choices[name].add_argument('--bank',type=Path)
     for command in ('start','models','plan','live'):
         sub.choices[command].add_argument('--api',choices=tuple(ROUTES))
+        sub.choices[command].add_argument('--context-stdin',action='store_true',help='接收运行器通过安全管道传入的单条任务 JSON')
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if a.cmd in ('models','start','plan','live'):
+        context_key=task_context(a)
         if getattr(a,'connection',False):
             os.environ.pop('MODEL_AUDIT_API_KEY',None)
             address=a.endpoint
@@ -493,7 +539,7 @@ def main():
         a.endpoint=normalize(address,a.api) if address else None
         if a.cmd=='models':
             if not a.endpoint:raise ValueError('请提供模型 API 的 HTTPS 地址')
-            result=catalogue(a.endpoint,credential(a.credential,a.endpoint))
+            result=catalogue(a.endpoint,context_key or credential(a.credential,a.endpoint))
             if isinstance(result,int):return result
             print(json.dumps(dict(models=result,attempted=0),ensure_ascii=False))
             return 0
@@ -502,7 +548,8 @@ def main():
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.cmd=='start':
             if not a.out:a.out=Path.home()/'model-audits'/datetime.now().strftime('run-%Y%m%d-%H%M%S-%f')
-            return interactive(a)
+            if a.stages is None:a.stages='quick'
+            return interactive(a,context_key)
         if not a.model:raise ValueError('需要准确型号，可先用 models 查询或通过 start 选择')
         if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('suite 必须明确指定 --stages，其他阶段请勿传该参数')
     if a.cmd=='find':
@@ -523,7 +570,7 @@ def main():
         print(out/'report.html',len(rows),'笔')
     else:
         jobs,info,digest=suite_plan(a) if a.stage=='suite' else plan(a)
-        if a.cmd=='live':return live(a,jobs,info,digest)
+        if a.cmd=='live':return live(a,jobs,info,digest,context_key)
         explain(jobs,info,digest)
 if __name__=='__main__':
     try:sys.exit(main())

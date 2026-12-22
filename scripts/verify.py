@@ -359,6 +359,66 @@ def test_connection_import(tmp):
                 for f in (tmp/'import').iterdir()),'no persisted credentials')
 
 
+def test_runtime_context(tmp):
+    secret=secrets.token_hex(20)
+    root='https://example.invalid'
+    endpoint=root+'/v1/messages'
+    ctx=dict(url=root,model='demo',api='anthropic',stages=['quick'])
+    conn=dict(_type='newapi_channel_conn',url=root,key=secret)
+    result=dict(status=200,endpoint=endpoint,model='demo',sec=1,verdict='complete',visible_text='1382')
+    cmd=['audit.py','plan','suite']
+    with patch.dict(os.environ,{'MODEL_AUDIT_CONTEXT':json.dumps(ctx)},clear=True), \
+         patch.object(sys,'argv',cmd),redirect_stdout(StringIO()) as log:
+        audit.main()
+        digest=log.getvalue().split()[-1]
+        require(endpoint in log.getvalue() and 'MODEL_AUDIT_CONTEXT' not in os.environ,'context preview')
+    args=['audit.py','live','suite','--context-stdin','--send',digest,'--out',str(tmp/'context')]
+    read,write=os.pipe()
+    with os.fdopen(write,'w') as pipe:pipe.write(json.dumps(ctx|dict(connection=conn))+'\n')
+    with os.fdopen(read) as pipe,patch.object(sys,'stdin',pipe),patch.object(sys,'argv',args), \
+         patch.object(audit,'credential',side_effect=AssertionError('duplicate credential input')), \
+         patch.object(audit,'ask',side_effect=AssertionError('unexpected prompt')),patch.object(audit.time,'sleep'), \
+         patch.object(audit,'request',return_value=result) as send,redirect_stdout(StringIO()) as log:
+        require(audit.main()==0 and send.call_count==2,'noninteractive context')
+        require(all(c.args[0]==endpoint and c.args[2]==secret for c in send.call_args_list),'bound key')
+        require(secret not in log.getvalue() and all(secret.encode() not in f.read_bytes()
+                for f in (tmp/'context').iterdir()),'no context leak')
+    for name,context,questions in [('partial',ctx,['yes']),('full',ctx|dict(key=secret),['yes','yes'])]:
+        args=['audit.py','start','--credential','dialog','--out',str(tmp/name)]
+        with patch.dict(os.environ,{'MODEL_AUDIT_CONTEXT':json.dumps(context)},clear=True), \
+             patch.object(sys,'argv',args),patch.object(audit,'ask',side_effect=questions) as ask, \
+             patch.object(audit,'dialog',return_value=secret) as hidden,patch.object(audit.time,'sleep'), \
+             patch.object(audit,'discover',return_value={'models':['demo']}) as get, \
+             patch.object(audit,'request',return_value=result) as send,redirect_stdout(StringIO()) as log:
+            require(audit.main()==0 and get.call_args.args==(endpoint,secret) and send.call_count==2,'mixed inputs')
+            require(hidden.call_count==int(name=='partial') and all(c.args[0]=='confirm' for c in ask.call_args_list),'only missing fields')
+            require(secret not in log.getvalue() and secret not in str(ask.call_args_list),'no echo')
+    for bad in [dict(key=secret),ctx|dict(url='https://other.invalid',key=secret),
+                ctx|dict(key=secret,connection=conn),ctx|dict(model='wrong'),ctx|dict(stages=['speed']),
+                ctx|dict(key=secret,send='auto'),dict(messages=[secret])]:
+        args=['audit.py','start','--model','demo','--endpoint',endpoint,'--stages','quick']
+        with patch.dict(os.environ,{'MODEL_AUDIT_CONTEXT':json.dumps(bad)},clear=True), \
+             patch.object(sys,'argv',args),patch.object(audit,'discover',side_effect=AssertionError('wrong target')):
+            try:audit.main()
+            except connect.CredentialError as exc:require(secret not in str(exc),'safe rejection')
+            else:raise AssertionError('ambiguous context accepted')
+    for env,extra in [
+        ({'MODEL_AUDIT_CONTEXT':json.dumps(ctx|dict(key=secret))},['--connection']),
+        ({'MODEL_AUDIT_CONTEXT':json.dumps(ctx),'MODEL_AUDIT_ENDPOINT':'https://other.invalid',
+          'MODEL_AUDIT_API_KEY':secret},[])]:
+        with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',['audit.py','start']+extra), \
+             patch.object(audit,'ask',side_effect=AssertionError('unexpected prompt')), \
+             patch.object(audit,'discover',side_effect=AssertionError('unexpected network')):
+            try:audit.main()
+            except connect.CredentialError as exc:require(secret not in str(exc),'credential conflict')
+            else:raise AssertionError('conflicting credential source accepted')
+    with patch.dict(os.environ,{'MODEL_AUDIT_CONTEXT':json.dumps(conn)},clear=True), \
+         patch.object(sys,'argv',['audit.py','models']),patch.object(audit,'discover',return_value={'models':['demo']}) as get, \
+         redirect_stdout(StringIO()) as log:
+        require(audit.main()==0 and get.call_args.args==(root+'/v1/chat/completions',secret),'New API context')
+        require(secret not in log.getvalue(),'no key in listing')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
@@ -436,6 +496,7 @@ def run():
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
         test_start_command(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
+        with patch.dict(os.environ,{},clear=True):test_runtime_context(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)
         test_zip64()
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)
@@ -472,7 +533,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · guided and unattended runners + synthetic fixtures + 35 public cases · no network')
+    print('PASS · context, guided and unattended runners + synthetic fixtures + 35 public cases · no network')
 
 if __name__=='__main__':
     with patch.object(socket,'getaddrinfo',side_effect=AssertionError('offline only')),patch.object(socket.socket,'connect',side_effect=AssertionError('offline only')):
