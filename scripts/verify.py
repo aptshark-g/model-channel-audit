@@ -16,6 +16,7 @@ from unittest.mock import patch
 from io import BytesIO
 import http.client
 import audit
+import four
 import connect
 from diagnosis import decide
 import report
@@ -500,36 +501,64 @@ def test_quality(tmp):
 
 def test_snapshot(tmp):
     bank=prepare.bundled()
-    require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
+    require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13,four.TASK:60},'public types')
     allowed={'id','payload','nmsg','input_chars','source_id','stage','mode','task','url','locator',
              'game_version','module_version','reference_sha','public_model','public_s','public_first',
              'public_pt','public_ct','public_rt','public_total','public_finish','public_action','public_answer',
-             'target','role','round'}
+             'target','role','round','opening','solver_scores','panel','tier','peer','observed','control','peer_count'}
     for k,v in bank.items.items():
         require(set(v)<=allowed and v['url'].startswith(prepare.WEB) and v['source_id'].isdigit(),'public fields')
         require(v['public_model'] and v['public_answer'] and v['public_s']>=0 and v['public_pt']>0,'benchmark')
-        require(('target' in v)==(v['task']=='Word Art'),'open-ended scoring')
+        require(('target' in v)==(v['task'] in ('Word Art',four.TASK)),'open-ended scoring')
     a=Namespace(stage='public',model='claude-fable-5-2',endpoint=None,ids=None,repeat=1,
                 timeout=30,interval=0,mode='auto',cap=None,effort='auto',no_usage=False)
-    jobs,_,_=audit.plan(a)
-    require(len(jobs)==len({v['source_id'] for v,_ in jobs})==3,'default distinct episodes')
-    require(all(prepare.model_match(a.model,v['public_model']) and v['round']==1 for v,_ in jobs),'same-model default')
-    a.model='claude-fable-5-1'
-    sample,stats,_=audit.plan(a)
-    require({m['target'] for m,b in sample}=={'TORCH','BODYGUARD'} and stats['sampling']['shortfall']==1,'no floor effect')
-    require(all(m['stratum']=='single' for m,b in sample),'single matches kept separate')
     import selection
     inventory=list(selection.inventory(bank.items,{},None,None,3,False))
-    require(len(inventory)==35 and len({v['payload'] for v in inventory})==35,'public independent prompts')
-    require(all(v['stratum']=='single' for v in inventory if v['selected']),'no misleading repeated evidence')
-    require({v['id'] for v in inventory if v['selected'] and prepare.model_match(a.model,v['public_model'])}==
-            {m['case'] for m,b in sample},'inventory matches plan')
+    require(len(inventory)==95 and len({v['payload'] for v in inventory})==95,'unique message hashes')
+    require(not any(v['selected'] and v['stratum']=='challenge' for v in inventory),'no default challenges')
+    combined=[]
+    for model in ('claude-fable-5-1','claude-fable-5-2','claude-opus-5-5'):
+        a.model=model
+        jobs,info,_=audit.plan(a)
+        require([m['stratum'] for m,b in jobs]==['contrast','stable','variable'],'default layers')
+        require({v['id'] for v in inventory if v['selected'] and prepare.model_match(model,v['public_model'])}==
+                {m['case'] for m,b in jobs},'inventory agrees with plan')
+        for m,b in jobs:
+            require(prepare.model_match(model,m['public_model']) and m['panel']=='main','same model panel')
+            require(m['target']==m['public_answer'] and m['ref_n']>=3 and m['baseline_n']>=3,'repeated references')
+            for ans,grade in [('Final Answer: '+m['target'],'correct'),('Final Answer: '+str((int(m['target'])+1)%7),'wrong'),
+                              ('Final Answer: 2 extra','review')]:
+                row=m|dict(visible_text=ans,verdict='complete',model=model)
+                audit.grade(row,b)
+                require(row['grade']==grade,'move grade')
+                if grade=='correct':require(report.derive(row)['public_exact'],'reference compared')
+        a.sample=20
+        a.contrast_only=True
+        probe,_,_=audit.plan(a)
+        require(len(probe)=={'claude-fable-5-1':5,'claude-fable-5-2':8,'claude-opus-5-5':3}[model] and
+                all(m['ref_rate']>=.8 and m['baseline_rate']<=.4 and m['stratum']=='contrast' for m,b in probe),'no backfill')
+        a.contrast_only=False
+        a.with_challenge=True
+        a.panel='main'
+        panel,_,_=audit.plan(a)
+        combined.extend(m for m,b in panel)
+        a.panel=None
+        all_cases,_,_=audit.plan(a)
+        require(len(all_cases)==20 and all(m['task']==four.TASK for m,b in all_cases),'full model set')
+        a.sample=3
+        a.with_challenge=False
+    require(len({m['payload'] for m in combined})==40 and Counter(m['stratum'] for m in combined)==
+            dict(stable=16,contrast=14,variable=6,challenge=4),'whole cohort quotas')
+    a.model='claude-fable-5-1'
+    legacy={k:v for k,v in bank.items.items() if v['task']!=four.TASK}
+    anchor=list(selection.inventory(legacy,{},None,a.model,3,False))
+    require({r['target'] for r in anchor if r['selected']}=={'TORCH','BODYGUARD'},'word art floor effect')
     require(selection.quotas(20,True)==dict(stable=8,contrast=7,variable=3,challenge=2),'target weights')
-    v=bank.items[sample[0][0]['case']]
+    v=next(row for row in legacy.values() if row.get('target')=='TORCH')
     records={v['payload']:[dict(model=model,answer=answer,source=str(i)) for i,(model,answer) in enumerate(
         [(a.model,v['target'])]*2+[('baseline','wrong')]*3)]}
     require(selection.describe(v,records,'baseline')['stratum']=='contrast','confirmed contrast')
-    single=list(selection.inventory(bank.items,records,'baseline',a.model,1,False))
+    single=list(selection.inventory(legacy,records,'baseline',a.model,1,False))
     require([r['stratum'] for r in single if r['selected']]==['contrast'],'one-slot discriminative priority')
     records[v['payload']].pop()
     require(selection.describe(v,records,'baseline')['stratum']=='stable','insufficient contrast evidence')
@@ -541,7 +570,7 @@ def test_snapshot(tmp):
     else:raise AssertionError('silent model switch')
     a.ids=','.join(bank.items)
     jobs,_,_=audit.plan(a)
-    require(len(jobs)==35,'explicit subset')
+    require(len(jobs)==95,'explicit subset')
     for v,body in jobs:
         require(prepare.packed(body['messages'])==bank.payload[v['payload']],'only original question sent')
         require('跨型号' in v['reference_scope'],'scope')
@@ -635,7 +664,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · context, guided and unattended runners + synthetic fixtures + 35 public cases · no network')
+    print('PASS · context, guided and unattended runners + synthetic fixtures + 95 public cases · no network')
 
 if __name__=='__main__':
     if '--mac-dialog' in sys.argv:

@@ -2,6 +2,7 @@
 import argparse
 import selection
 import checkpoint
+import four
 import difflib
 import getpass
 import gzip
@@ -74,8 +75,15 @@ def select(stage,model):
     if not items:raise ValueError('未找到该阶段题目，先用 prepare.py 创建对应 --bank')
     return items
 
+def selected_catalog(a):
+    panel=getattr(a,'panel',None)
+    if not panel:return catalog()
+    if BANK:raise ValueError('主集与补充集仅适用于内置题库。')
+    return {k:v for k,v in catalog().items() if v.get('panel')==panel}
+
+
 def plan(a):
-    lib=local() if a.stage in ('quick','speed','svg') else catalog()
+    lib=local() if a.stage in ('quick','speed','svg') else selected_catalog(a)
     if a.stage=='speed':
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
         lib['COPY-64']=dict(task='固定抄写',target=text,mode='SSE',evidence='本地合成输出速度题')
@@ -93,7 +101,7 @@ def plan(a):
         descriptions={k:selection.describe(v,records,baseline) for k,v in lib.items()
                       if v.get('stage')=='public' and (a.ids or model_match(anchor,v.get('public_model','')))}
         if not a.ids:
-            chosen,sampling=selection.choose(lib,anchor,getattr(a,'sample',3),getattr(a,'with_challenge',False),descriptions)
+            chosen,sampling=selection.choose(lib,anchor,getattr(a,'sample',3),getattr(a,'with_challenge',False),descriptions,getattr(a,'contrast_only',False))
             if not chosen:raise ValueError('没有符合筛选条件的公开原答命中题。用 find 查题，挑战题或非唯一答案须显式选取。')
     if a.cap is not None and not 1<=a.cap<=131072:raise ValueError('输出上限不合法')
     if not 1<=a.repeat<=10 or not 1<=a.timeout<=1800 or not 0<=a.interval<=600:raise ValueError('检查重复次数、间隔和超时')
@@ -174,6 +182,12 @@ def grade(r,body):
     r['answer']=text[:160]
     if task in ('计算','倒序','固定抄写'):
         r['grade']='correct' if text==target else 'wrong'
+    elif task==four.TASK:
+        found=four.FINAL.search(text)
+        if not found:
+            r.update(grade='review',notes='未按最后一行 Final Answer 格式交付，需复核')
+            return
+        r.update(answer=found[1],grade='correct' if found[1]==str(target) else 'wrong')
     elif task=='Word Art':
         matches=re.findall(r'"guess"\s*:\s*"([A-Za-z -]+)"',text,re.I)
         if not matches or not target:
@@ -212,7 +226,7 @@ def grade(r,body):
 def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
-        print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+        print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
     if info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
@@ -338,6 +352,7 @@ def suite_plan(a):
 
 def single_suite(a):
     stages=stages_for_suite(a.stages)
+    if getattr(a,'contrast_only',False) and stages!=['public']:raise ValueError('仅区分题模式请指定 --stages public。')
     if a.ids is not None or a.cap is not None or a.repeat!=1 or a.mode!='auto' or BANK:
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
     jobs=[]
@@ -346,7 +361,7 @@ def single_suite(a):
     sampling=None
     for stage in stages:
         if stage=='public' and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
-                v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in catalog().values()):
+                v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in selected_catalog(a).values()):
             skipped.append(stage)
             continue
         opts=argparse.Namespace(**vars(a))
@@ -626,6 +641,8 @@ def main():
         if name!='inventory':
             cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
             cmd.add_argument('--extra-svg',action='store_true')
+        cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
+        cmd.add_argument('--panel',choices=('main','reserve'),help='限内置四子棋主集或补充集')
         cmd.add_argument('--reference')
         cmd.add_argument('--baseline')
         cmd.add_argument('--sample',type=int,default=3)
@@ -635,6 +652,11 @@ def main():
     a=p.parse_args()
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
+    if getattr(a,'contrast_only',False):
+        if a.with_challenge or getattr(a,'ids',None) or BANK and not a.stratify:
+            raise ValueError('仅区分题不能与挑战、自选题号或未分层的外部库混用。')
+        if a.cmd!='inventory' and a.stage not in ('suite','public','protocol'):
+            raise ValueError('仅区分题需使用公开题阶段。')
     if a.cmd in ('models','start','plan','live'):
         context_key=task_context(a)
         if getattr(a,'connection',False):
@@ -651,7 +673,7 @@ def main():
         if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
-        if a.stage=='suite' and a.stages is None:a.stages=DEFAULT_STAGES
+        if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only else DEFAULT_STAGES
         if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
         if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')
         if a.cmd=='start':
@@ -659,11 +681,13 @@ def main():
             return interactive(a,context_key)
         if not a.model:raise ValueError('需要准确型号，可先用 models 查询或通过 start 选择')
         if (a.stages is not None)!=(a.stage=='suite'):raise ValueError('仅 suite 可指定 --stages')
+    if getattr(a,'panel',None) and a.cmd!='inventory' and a.stage not in ('public','protocol','suite'):raise ValueError('分集仅适用于公开题')
     if a.cmd=='inventory':
-        rows=list(selection.inventory(catalog(),selection.evidence(a.evidence),a.baseline,a.reference,a.sample,a.with_challenge))
+        rows=list(selection.inventory(selected_catalog(a),selection.evidence(a.evidence),a.baseline,a.reference,a.sample,a.with_challenge,a.contrast_only))
         if not rows:raise ValueError('缺少该参考型号的公开题')
         dest=newdir(a.out)/'inventory.csv'
-        csvfile(dest,rows)
+        columns=list(dict.fromkeys(k for row in rows for k in row))
+        csvfile(dest,rows,columns)
         print(dest,len(rows),'题，各参考型号独立筛选，合计入选',sum(v['selected'] for v in rows))
     elif a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]

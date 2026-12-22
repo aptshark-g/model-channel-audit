@@ -1,5 +1,6 @@
 """Build a local comparison bank from public data. Never calls an inference endpoint."""
 import argparse
+import four
 import csv
 import hashlib
 import io
@@ -201,7 +202,10 @@ def bundled():
         prompt=row.pop('prompt')
         require(sha(prompt.encode())==row['reference_sha'],'公开题面摘要不匹配')
         bank.add(row.pop('id'),one(prompt),**row)
-    require(len(bank.items)==len(bank.payload)==35,'内置样本缺失或重复')
+    require(len(bank.items)==len(bank.payload)==35,'原始快照缺失或重复')
+    for row in four.load():
+        bank.add(row.pop('id'),one(row.pop('prompt')),**row)
+    require(len(bank.items)==len(bank.payload)==95,'内置样本缺失或重复')
     return bank
 
 

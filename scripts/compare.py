@@ -1,5 +1,7 @@
 """Offline pairing with a frozen bank or a second set of channel observations."""
 import argparse
+import selection
+import four
 from collections import Counter,defaultdict
 import json
 import os
@@ -50,6 +52,8 @@ def enrich(rows,catalog):
             v=matches[0]
             for k in ('public_answer','public_model','target','public_s','public_pt','public_ct','public_rt','public_action','public_first','public_total','public_finish','game_version','module_version','role','round','url','locator','source_id','reference_sha'):
                 if k in v:r[k]=v[k]
+            if v.get('task')==four.TASK and 'observed' in v and not x.get('stratum'):
+                r.update(selection.describe(v,{},None))
             r['matched_case']=v['id']
             r['reference_scope']='输入散列匹配，参数另核'
             if v.get('public_model')and comparable(v['public_model'])!=r.get('model'):r['reference_scope']='题面一致，公开型号标识不同'

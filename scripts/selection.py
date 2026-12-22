@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 import json
 from prepare import model_match
+import four
 from transport import sha
 from connect import valid_model
 
@@ -29,6 +30,24 @@ def evidence(path):
 
 def describe(v,records,baseline):
     task=v.get('task')
+    if task==four.TASK and 'observed' in v:
+        gold=int(v['target'])
+        ref=v['observed']
+        contrast=not baseline or model_match(baseline,v['peer'])
+        other=v['control'] if contrast else []
+        if baseline and model_match(baseline,v['public_model']):raise ValueError('对照型号不能与公开原模型相同')
+        if records.get(v['payload']):raise ValueError('冻结棋局不混入外部观测，请单独建立对照组。')
+        hits=sum(move==gold for _,move in ref)
+        other_hits=sum(move==gold for _,move in other)
+        acc=hits/len(ref)
+        weak=other_hits/len(other) if other else None
+        label=four.tier(v)
+        if label=='contrast' and not contrast:label='stable'
+        return dict(stratum=label,panel=v['panel'],ref_n=len(ref),ref_hits=hits,ref_rate=round(acc,4),
+                    baseline_model=v['peer'] if contrast else None,baseline_n=len(other),
+                    baseline_hits=other_hits if other else None,baseline_rate=round(weak,4) if other else None,
+                    rate_gap=round(acc-weak,4) if weak is not None else None,difficulty_proxy=round(1-acc,4),
+                    peer_count=v['peer_count'],reference_rule='唯一可胜或唯一可和列，按题筛选对照')
     if task!='Word Art' or not v.get('target') or not v.get('public_answer'):
         return dict(stratum='review')
     target=v['target'].strip().upper()
@@ -66,11 +85,11 @@ def quotas(n,challenge):
     return count
 
 
-def choose(lib,anchor,n,challenge,description):
+def choose(lib,anchor,n,challenge,description,contrast_only=False):
     if not 1<=n<=50:raise ValueError('公开题数限 1–50')
-    quota=quotas(n,challenge)
+    quota={"contrast":n} if contrast_only else quotas(n,challenge)
     candidates=[k for k,v in lib.items() if k in description and v['stage']=='public' and model_match(anchor,v.get('public_model',''))
-                and description[k]['stratum']!='review']
+                and description[k]['stratum']!='review' and (not contrast_only or description[k]['stratum']=='contrast')]
     chosen=[]
     seen=set()
     episodes=Counter()
@@ -82,24 +101,24 @@ def choose(lib,anchor,n,challenge,description):
             def priority(k):
                 v=lib[k]
                 d=description[k]
-                return (episodes[v.get('source_id')],groups[(v['task'],v.get('role'),v.get('round',1)>1)],
-                        -(d.get('rate_gap') or 0),-d['ref_n'],sha(k))
+                return (d['ref_n']<3,v.get('panel')=='reserve',episodes[v.get('source_id')],groups[(v['task'],v.get('role'),v.get('round',1)>1)],
+                        -min(d['ref_n'],d['baseline_n']),-(d.get('rate_gap') or 0),-d['ref_n'],sha(k))
             key=min(pool,key=priority)
             v=lib[key]
             chosen.append(key)
             seen.add(v['payload'])
             episodes[v.get('source_id')]+=1
             groups[(v['task'],v.get('role'),v.get('round',1)>1)]+=1
-    if n==1 and any(description[k]['stratum']=='contrast' for k in candidates):
+    if not contrast_only and n==1 and any(description[k]['stratum']=='contrast' for k in candidates):
         quota.update(stable=0,contrast=1)
     for label,count in quota.items():take(label,count)
-    for label in ('contrast','stable','single','limited','variable'):
+    for label in ('contrast','stable','variable','single','limited'):
         take(label,n-len(chosen))
     return chosen,dict(anchor=anchor,requested=n,targets=quota,actual=dict(Counter(
         description[k]['stratum'] for k in chosen)),shortfall=n-len(chosen))
 
 
-def inventory(lib,records,baseline,anchor,n,challenge):
+def inventory(lib,records,baseline,anchor,n,challenge,contrast_only=False):
     groups=defaultdict(dict)
     for key,v in lib.items():
         if v.get('stage')!='public' or not v.get('public_model'):continue
@@ -109,10 +128,10 @@ def inventory(lib,records,baseline,anchor,n,challenge):
              'single':'仅一次命中','limited':'重复证据不足','review':'无唯一金标，需另评'}
     for model,items in sorted(groups.items()):
         stats={k:describe(v,records,baseline) for k,v in items.items()}
-        chosen,_=choose(items,model,n,challenge,stats)
+        chosen,_=choose(items,model,n,challenge,stats,contrast_only)
         for k,v in items.items():
             d=stats[k]
             yield dict(id=k,public_model=model,task=v['task'],role=v.get('role'),round=v.get('round'),
                        target=v.get('target'),public_answer=v.get('public_answer'),**d,reason=reasons[d['stratum']],
                        selected=k in chosen,order=chosen.index(k)+1 if k in chosen else None,
-                       source_id=v.get('source_id'),payload=v['payload'],url=v.get('url'),locator=v.get('locator'))
+                       source_id=v.get('source_id'),reference_sha=v['reference_sha'],payload=v['payload'],url=v.get('url'),locator=v.get('locator'))

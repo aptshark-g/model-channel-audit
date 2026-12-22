@@ -2,6 +2,7 @@
 
 | 想查什么 | 公开地址 | 推荐起点 | 对照依据 |
 |---|---|---|---|
+| 棋局决策 | [Kaggle Four in a Row](https://www.kaggle.com/datasets/kaggle/four-in-a-row-gameplay) | 三个 Claude 参考型号优先做同题重复验证，参见下方主集 | 用完全求解的唯一胜和列判分 |
 | ASCII 图形推断 | [Kaggle Word Art 对局 ZIP](https://www.kaggle.com/datasets/kaggle/word-art-gameplay) · [评分代码](https://github.com/Kaggle/kaggle-environments/blob/master/kaggle_environments/envs/word_art/harness.py) | 先筛公开原答逐字命中题，优先不同对局和轮次，记录同题重复依据 | 同一步的公开提交、上一状态 target_word 与模型实答分列 |
 | 词语联想 | [Kaggle Word Association 对局](https://www.kaggle.com/datasets/kaggle/word-association-gameplay) · [榜单](https://www.kaggle.com/benchmarks/kaggle/word-association) | 3 个不同棋盘的第一轮提示者，再测猜词者 | 比提示合法性、提示覆盖数、己方命中与陷阱。不同合法提示无唯一标准答案 |
 | 结构绘图 | [Tihu 鹈鹕规则](https://tihu.app/rules/) · [公开图库](https://tihu.app/) · [火烈鸟变体](https://habr.com/ru/articles/1102976/) | 鹈鹕骑自行车 3 次，火烈鸟骑独轮车 1 次 | 同型号、档位、日期公开样例，检查鸟种、轮数、车架、坐姿、脚踏、错位 |
@@ -34,7 +35,7 @@ python3 -B "$S/scripts/audit.py" plan public --model claude-fable-5-2
 python3 -B "$S/scripts/prepare.py" public --game word-art --public-model claude-fable-5-2 --round 1 --count 3 --out "$D/frozen"
 ```
 
-内置 public 和 protocol 先按同型号选题，优先猜图和较早轮次，每个对局一题，最多三个对局。单个对局可含多道题，选择指定动作可用 --ids 加逗号分隔的完整题号。跨型号测试需事先确认。compare.py 省略 --bank 和 --other 时按题面散列从内置快照匹配。
+内置 public 和 protocol 先按同型号筛选，优先重复对照证据。若只测猜图，指定 Word Art 题号。单个对局可含多道题，选择指定动作可用 --ids 加逗号分隔的完整题号。跨型号测试需事先确认。compare.py 省略 --bank 和 --other 时按题面散列从内置快照匹配。
 
 prepare.py 的 public、history、roles 不指定来源时使用内置快照，--archive 只使用指定文件。--online 读取失败会放弃未完成的在线批次并按原过滤条件筛选内置对局，offset 和 scan 按该快照的对局顺序解释。若无匹配则报告缺口，其他独立阶段可继续。最近对局、指定新题和大上下文数据仍需相应外部来源。
 
@@ -76,10 +77,31 @@ python3 -B "$S/scripts/prepare.py" survey --source "$D/raw" --ids survey1 --out 
 
 默认 public 最多 3 题，按公开原模型筛选。可用 --reference 固定公开参考型号。Word Art 的金标与公开答案忽略大小写后逐字比较。多解题、无金标题和近似词需手动复核。一个公开提交只算一次 single，两个观测标为 limited。它们可填补缺额，不能用于稳定题或区分题保留率。原答未命中只进 challenge。显式 --ids 保留用户选择，报告仍分层。外部题库按原选题执行，加 --stratify 启用此规则。
 
-使用 --sample 20 --with-challenge 生成目标配额，稳定 8、区分 7、波动 3、挑战 2。默认不选挑战，前三类按权重重新分配。用最大余数取整。缺额优先补区分、稳定、单次命中、有限证据、波动。不同公开对局和轮次优先，不重复题面，不用错题补空。计划列出实际构成。--ids 不受配额限制。
+使用 --sample 20 --with-challenge 生成目标配额，稳定 8、区分 7、波动 3、挑战 2。默认不选挑战，前三类按权重重新分配。用最大余数取整。缺额优先补区分、稳定、波动、单次命中、有限证据。不同公开对局和轮次优先，不重复题面，不用错题补空。计划列出实际构成。--ids 不受配额限制。
 
 可用 --evidence 指定已核实的本地 JSONL，每行四个非空字符串 payload、model、source、answer。payload 是同一题面消息的 SHA-256，source 是独立实测来源编号，answer 是按同一规则提取的猜词。先按原题、参数、角色和版本核验独立性，不要复制公开原答或把被测渠道的本批结果当基线。程序拒绝同一题同一型号重复来源，无法证明外部来源真实独立。--baseline 指定经核实的对照型号。
 
-稳定要求含公开命中在内至少 3 次且命中率 ≥80%。区分还要求对照型号同题至少 3 次且命中率 ≤40%。20% 至不足 80% 为波动，低于 20% 或公开原答未命中为挑战。难度代理为 1 减参考命中率，区分度为两组命中率差。阈值用于筛查，不能据此证明模型替换。当前快照没有足够重复观测，不能宣称满足配额。
+稳定要求含公开命中在内至少 3 次且命中率 ≥80%。区分还要求对照型号同题至少 3 次且命中率 ≤40%。20% 至不足 80% 为波动，低于 20% 或公开原答未命中为挑战。难度代理为 1 减参考命中率，区分度为两组命中率差。阈值用于筛查，不能据此证明模型替换。原有文字游戏快照没有足够重复观测。下列棋局主集按全体 40 题配额分层。
 
 用 audit.py inventory --out 新目录 导出逐题清单，全程离线。每个公开型号单独预选。--reference 可限制型号。--sample 1 时有区分题就优先选它。可传与计划相同的 --baseline、--evidence、--sample 和 --with-challenge。导出中的 selected 是各型号独立预选，不是多型号实测笔数。多型号同题计划只用一个参考型号。
+
+## 四子棋主集和补充集
+
+依据 Kaggle 发布的 [Four in a Row Gameplay](https://www.kaggle.com/datasets/kaggle/four-in-a-row-gameplay) 第 19 版，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 保留原题和提交位置，抽取落子、重排数据、合并统计并标注本地求解金标。来源方未对本项目背书。完整 ZIP 的 SHA-256 见 scripts/four.py。assets/kaggle-four.json 存原文、参考和对照记录，不含回答推理文本。
+
+| 参考型号 | 稳定 | 区分 | 波动 | 挑战 | 主集合计 | 另加补充 |
+|---|---:|---:|---:|---:|---:|---:|
+| claude-fable-5-1 | 6 | 5 | 2 | 1 | 14 | 6 |
+| claude-fable-5-2 | 4 | 6 | 2 | 1 | 13 | 7 |
+| claude-opus-5-5 | 6 | 3 | 2 | 2 | 13 | 7 |
+| 合计 | 16 | 14 | 6 | 4 | 40 | 20 |
+
+在 19,912 场对局中按完整 prompt 的 UTF-8 SHA-256 分组，要求执子方、题面、棋盘及模块版本 1.32.7 一致。同一题同一型号按对局号、种子和完整回复哈希去重。仅纳入单次传输、正常结束、末行答案与实际落子相同的样本。不同局未必统计独立，观察到的命中率只代表这些有效回答，不能反推出服务可用性。60 题排除了左右镜像重复和同棋盘不同措辞。共 3,437 条作答，来自 2,457 场对局。
+
+用 [Pascal Pons 求解器](https://github.com/PascalPons/connect4/tree/d6ba50d8aaf2308c769d9bf2abd42d90f34baf41) 和 [7x6_small.book](https://github.com/PascalPons/connect4/releases/tag/book) 对所有合法列评分。opening 为从 1 起算的落子序列，输出答案从 0 起算。按胜、和、负比较，不比较胜负所需步数。只收唯一胜列或无法获胜时唯一和列。按原题末行 Final Answer 加冒号和数字 0–6 判定，格式不符单列复核。每行 observed、control 分别为参考与对照的 [对局号, 落子] 列表，定位到该对局与 locator 相同的步骤和选手下标。public_answer 取本层代表记录，非挑战取命中例、挑战取未命中例。比对时必须同时展示 ref_hits / ref_n 与 baseline_hits / baseline_n。
+
+各题筛选对照型号，只表示该题观察到的表现。先看至少三份有效作答的其他型号，参考命中率 ≥80% 且存在 ≤40% 的对照时列入区分候选，选符合条件且记录最多的对照，其他层按观测数选择对照。按两侧较小样本量、参考样本量、题面哈希择优，波动层优先接近 50%。分配时优先给区分候选较少的型号保留独立局面。存在按结果筛题的偏差，不能解释为总体模型强弱、显著性或身份鉴定。挑战默认不发。核心保留率只计同型号稳定和区分层。不要将同一份题目同时用于选题和宣称独立验证。
+
+主集比例只对三个型号汇总成立。按每个参考型号分别运行 plan public --model 型号 --panel main --sample 20 --with-challenge 可预览全部该型号主集。sample 是上限，若计划显示缺额，核对上表。省略 --panel 可取每型号 20 题，含补充集时稳定、区分、波动、挑战依次为 29、16、9、6。--panel reserve 只看补充集。只要区分题可用 --contrast-only --sample 3，样本不足不补其他类别。它对组合入口仅允许 public 阶段，inventory 按 selected 标出拟选题。原始猜图请用 --ids。--baseline 明确指定其他对照时不复用不匹配的对照成绩，冻结棋局不混入外部观测。
+
+离线复核用 python3 -B scripts/four.py。带 --archive 指向第 19 版完整 ZIP 可逐条核实。带 --openings 输出全部开局。将开局逐行传给上述独立求解器的 -a 模式，用 --scores 指向其标准输出进行比对。求解器和开局库无需打包或在线执行。题面不得携带答案、走法历史、对局号、评分或对照信息。

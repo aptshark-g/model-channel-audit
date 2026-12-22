@@ -1,11 +1,11 @@
 ---
 name: model-channel-audit
-description: Use 35 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
+description: Use 95 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
 
-优先使用随包提供的 35 道 Kaggle 公开题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
+优先使用随包提供的 95 道 Kaggle 公开题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
 
 ## 先读用户当前输入和本轮上下文，再选择入口
 
@@ -29,7 +29,7 @@ python3 -B "$S/scripts/audit.py" live quick --endpoint "$URL" --model "$MODEL" -
 python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 ```
 
-针对降智争议，先运行 audit.py inventory --out 新目录，公开命中、挑战、未核分开。只有同题独立重复依据达到约定门槛，才报告核心保留率。样本缺口必须披露。
+针对降智争议，优先用[四子棋主集](references/sources.md#四子棋主集和补充集)对比 Fable 5.1、5.2、Opus 5.5。默认每型号各取区分、稳定、波动一题。仅测区分题时用 plan public --contrast-only，缺额不补。区分度按题筛选，必须同时报告双方命中数和分母，不能凭一题判定换模。用户指定猜图时按 Word Art 的 --ids 选题，不替换为棋局。先运行 audit.py inventory --out 新目录，公开命中、挑战、未核分开。只有同题独立重复依据达到约定门槛，才报告核心保留率。样本缺口必须披露。
 
 指定型号未列出时停止，不能自动选择相似型号。目录不支持时交互入口允许手动指定已知 ID 并确认。目录可见不保证实际可调用。
 

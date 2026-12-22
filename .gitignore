@@ -26,3 +26,5 @@
 !/scripts/selection.py
 !/scripts/checkpoint.py
 !/scripts/visual.py
+!/scripts/four.py
+!/assets/kaggle-four.json
