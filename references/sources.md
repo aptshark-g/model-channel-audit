@@ -126,3 +126,12 @@ python3 -B "$S/scripts/audit.py" plan suite --stages public --paired --contrast-
 | 生成参数 | 例题两款模型均标有 @default，输入为 423 token。逐请求输出上限、推理预算、温度和传输协议未披露 | 逐笔列出实际协议、上限、档位、超时和输入量。观测到的输出量无法反推官方上限 |
 | 历史覆盖 | 对同一份有效回答同时检查 generation_tokens 和 duration_secs | 展示分别覆盖数与交集。历史覆盖不足时先告警，增加输出或超时后须重新审阅计划与预算 |
 | 分母 | 按有效回答筛过 | 只能对照有效落子的表现。不得用公开命中率减渠道全请求正确交付率。无可评分答案时准确率和差值留空 |
+
+### FACTS Parametric 金标核对
+
+从 [Kaggle 公开样本](https://www.kaggle.com/datasets/kaggle/facts-parametric-public-examples) 取得 CSV 或原始 ZIP。使用原始列 url、query、answer、topic。数据行从 1 开始计数，不包含表头。只发送 query，冻结文件散列和行号。仅忽略大小写和多余空白后完全匹配才自动判命中。日期、别名及其他不一致留待复核。缺逐题原模型答卷，不填原模型成绩，不计核心保留率，不复现[官方榜单](https://www.kaggle.com/benchmarks/google/facts-parametric/leaderboard)评分。
+
+```sh
+python3 -B "$S/scripts/prepare.py" facts --source "$CSV_OR_ZIP" --ids 1,2,3 --out "$BANK"
+python3 -B "$S/scripts/audit.py" plan facts --bank "$BANK" --model "$MODEL"
+```

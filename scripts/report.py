@@ -55,6 +55,8 @@ def derive(x):
         r['public_exact']=ans in {str(n) for n in (r.get('gold_columns') or [t])}
         r['same_answer']=r.get('answer','').strip().upper()==ans if r['verdict']=='complete' and r.get('answer') else None
         r['difference']='未完整交付' if r['verdict']!='complete' else '待核分' if r.get('grade') not in ('correct','wrong') else ('公开命中' if r['public_exact'] else '公开未逐字命中')+' / '+('实测命中' if r['grade']=='correct' else '实测未命中')
+    if r.get('task')=='FACTS Parametric':
+        r['reference_scope']='仅有金标，不用于原模型保留率'
     if r.get('stage') in ('history','roles') and r.get('variant') in ('N','M'):r['reference_scope']='输入格式有变化，仅作内部配对'
     if r.get('public_model') and r.get('model') and r['model'] not in r['public_model']:
         r['reference_scope']=r.get('reference_scope') or '模型标识不同或不可比'
@@ -102,7 +104,7 @@ def summary(rr):
     grades=Counter(r.get('grade')for r in ok)
     total=len(eligible)
     rated=grades['correct']+grades['wrong']
-    objective=[r for r in eligible if r.get('task') in ('计算','倒序','固定抄写','MRCR-8')
+    objective=[r for r in eligible if r.get('task') in ('计算','倒序','固定抄写','MRCR-8','FACTS Parametric')
                or r.get('task') in ('Word Art',four.TASK) and r.get('target') or r.get('grade') in ('correct','wrong')]
     delivered=[r for r in objective if r['verdict']=='complete']
     hits=sum(r.get('grade')=='correct' for r in delivered)
@@ -204,6 +206,8 @@ def write(out,rows,title):
     csvfile(out/'repeated-errors.csv',repeated,None if repeated else ['payload','answer','observations'])
     csvfile(out/'connections.csv',[dict(id=r['id'],model=r['model'],**item) for r in rows for item in r.get('handshake_failures',[])],
             ['id','model','phase','error','sec','at'])
+    directions=group([r for r in rows if r.get('direction')],keys+['direction'])
+    csvfile(out/'directions.csv',directions,None if directions else keys+['direction','n'])
     strata=group([r for r in rows if r.get('stratum')],keys+['stratum'])
     csvfile(out/'strata.csv',strata,None if strata else keys+['stratum','n'])
     comparisons=[]
@@ -248,12 +252,12 @@ def write(out,rows,title):
     csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
     csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
     csvfile(out/'conditions.csv',[r for r in rows if r.get('public_step_s') or r.get('panel')=='verify-art'],
-            'id model case panel answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
+            'id model case panel input_p90 output_p90 seconds_p90 answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
     csvfile(out/'comparison.csv',rows,'id model task source_id panel stratum ref_hits ref_n ref_rate baseline_model baseline_hits baseline_n baseline_rate peer_count reference_rule rate_gap difficulty_proxy target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
     diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',flags='核查项',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
-    quality=dict(model='型号',panel='题集',answer_rule='判分',api='接口',mode='传输',cap='上限',timeout_s='超时秒',scoring_status='客观题判分',scorable='可评分',accuracy_pct='有效答案正确率 %',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
+    quality=dict(direction='方向',model='型号',panel='题集',answer_rule='判分',api='接口',mode='传输',cap='上限',timeout_s='超时秒',scoring_status='客观题判分',scorable='可评分',accuracy_pct='有效答案正确率 %',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
                  objective_hits='命中',pending_review='待核',delivered_accuracy_pct='交付后命中 %',e2e_pct='端到端命中 %',
                  core_n='核心观测',retention_pct='核心保留 %',unknown='回执未知')
     catalogue=''
@@ -263,7 +267,7 @@ def write(out,rows,title):
     content=report.substitute(gallery=gallery,
         metering=table(usage,dict(model='型号',api='协议',mode='传输',effort='档位',n='记录',final_valid='终态且基本校验通过',provisional='未确认',over_cap='超上限',capped='有上限',empty_positive='空文有消耗',comparable='分项可比',reported='可比输出',components='正文加推理',delta='差额',pattern='候选倍率',hits='符合笔数')),
         experiments=table(controls_report,dict(model='型号',case='题号',experiment='变量',a_cap='上限 A',b_cap='上限 B',a_effort='档位 A',b_effort='档位 B',transition='交付变化',a_grade='判定 A',b_grade='判定 B')) if controls_report else '无预先冻结的配对实验。',
-        clusters=table(repeated,dict(model='型号',answer='相同错误答案',observations='次数',efforts='档位',ids='本地编号')) if repeated else '未发现同输入重复错答。',catalogue=catalogue,quality=table(overview+strata,quality),diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='记录',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',missing_terminal='缺原生结束事件',duplicate_terminal='重复结束标记',complete_with_usage='完整且用量有效',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
+        clusters=table(repeated,dict(model='型号',answer='相同错误答案',observations='次数',efforts='档位',ids='本地编号')) if repeated else '未发现同输入重复错答。',catalogue=catalogue,quality=table(overview+strata+directions,quality),diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='记录',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',missing_terminal='缺原生结束事件',duplicate_terminal='重复结束标记',complete_with_usage='完整且用量有效',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),
         speed=table(overview,dict(model='模型',cohort='组别',sec_n='完整计时数',sec_p50='总耗时 P50',sec_p95='P95',sec_max='最慢',first_n='首字样本',first_p50='首字 P50',first_p95='P95',max_gap_n='可测停顿数',max_gap_max='最长停顿',slow30='≥30s',slow60='≥60s',chars_per_s_p50='字符/秒 P50',error_s_n='失败计时数',error_s_p50='失败耗时 P50')),
         pairs=table(pairs,dict(pair='配对',contrast='对照',a_id='A',b_id='B',a_verdict='A 交付',b_verdict='B 交付',a_grade='A 判定',b_grade='B 判定',delta_s='B−A 秒')) if pairs else '该批没有完整配对。',
         details=table(rows,dict(id='案例',model='型号',task='题型',stratum='分层',ref_rate='公开有效命中率',ref_n='有效分母',ref_attempts='原始数',budget_coverage_pct='预算覆盖 %',comparability='可比性',baseline_model='本题对照',baseline_rate='对照命中率',mode='协议',status='HTTP',verdict='交付',sec='总秒',first='首字秒',usage_state='用量状态',usage_finality='计量终态',ct_vs_p50='输出/P50',ct_vs_p90='输出/P90',body_to_first='首包至正文秒',terminal_count='结束标记数',ct='输出',rt='推理',grade='判定',target='目标',public_answer='公开实答',answer='实答或摘要',flags='核查项',rid='请求 ID')))

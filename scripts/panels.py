@@ -102,18 +102,90 @@ def metadata(h,model,peer,cap,timeout,policy):
     return key,v
 
 
+def budget_profile(d,models):
+    # Per-model P90 estimates, taking the larger estimate for each dimension.
+    samples=[d['groups'][model_name(d,m)]['valid'] for m in models]
+    def p90(i):
+        return max(sorted(r[i] for r in rows)[math.ceil(.9*len(rows))-1] for rows in samples)
+    return dict(input_p90=p90(4),output_p90=p90(2),seconds_p90=p90(3))
+
+
+def budget_rank(d,models,cap,timeout):
+    profile=budget_profile(d,models)
+    if profile['output_p90']>cap or profile['seconds_p90']>timeout:return None
+    return (profile['input_p90']+profile['output_p90'],profile['seconds_p90'])
+
+
+def directional(a,models,fit):
+    # Freeze the same boards in the same order for both participants.
+    buckets={'A_high':[],'B_high':[],'both_high':[]}
+    for h,d in load().items():
+        if d['panel']!=PANELS[0] or a.single_gold and len(d['answers'])!=1:continue
+        names=[model_name(d,m) for m in models]
+        if None in names:continue
+        if names[0]==names[1]:raise ValueError('两个型号指向同一公开参考。')
+        samples=[d['groups'][m]['valid'] for m in names]
+        smallest=min(map(len,samples))
+        if smallest<3:continue
+        if fit and any(r[2]>fit[0] or r[3]>fit[1] for group in samples for r in group):continue
+        stats=rates(d)
+        left,right=[stats[n] for n in names]
+        if left>=.8 and right<=.4:label='A_high'
+        elif right>=.8 and left<=.4:label='B_high'
+        elif min(left,right)>=.8:label='both_high'
+        else:continue
+        cost=budget_rank(d,models,a.cap or 8192,a.timeout) if a.low_cost else ()
+        if cost is None:continue
+        separation=min(left,right) if label=='both_high' else abs(left-right)
+        buckets[label].append((cost,len(d['answers'])>1,-separation,-smallest,h))
+    chosen=[]
+    counts={}
+    used=set()
+    for i,(label,items) in enumerate(buckets.items()):
+        quota=a.sample//3+int(i<a.sample%3)
+        available=[]
+        for *_,h in sorted(items):
+            board=load()[h]['board_sha']
+            if board in used:continue
+            used.add(board)
+            available.append(h)
+        counts[label]=dict(requested=quota,available=len(available),selected=min(quota,len(available)))
+        for h in available[:quota]:
+            other=models[1] if a.model==models[0] else models[0]
+            chosen.append((h,model_name(load()[h],other),label))
+    return chosen,counts
+
+
 def plan(a):
     models=getattr(a,'paired_models',None) or [a.model]
     if not 1<=a.sample<=50:raise ValueError('样本数限 1–50。')
     fit=(a.cap or 8192,a.timeout) if a.fit_budget else None
-    picks=pick(a.panel,models,a.baseline,a.single_gold,fit)
+    directions={}
+    low=getattr(a,'low_cost',False)
+    if getattr(a,'directional',False):
+        if len(models)!=2 or a.panel!=PANELS[0] or a.sample<3 or a.baseline or a.contrast_only:
+            raise ValueError('双向对照需要两个型号、contrast-four、每型号总数至少 3。不能另选对照或仅区分题。')
+        picks,directions=directional(a,models,fit)
+        available=sum(c['available'] for c in directions.values())
+    else:
+        candidates=pick(a.panel,models,a.baseline,a.single_gold,fit)
+        if low:
+            if a.panel!=PANELS[0]:raise ValueError('留出验证禁止按成本重选。')
+            ranked=[(budget_rank(load()[h],models,a.cap or 8192,a.timeout),i,h,peer)
+                    for i,(h,peer) in enumerate(candidates)]
+            candidates=[(h,peer) for _,_,h,peer in sorted(r for r in ranked if r[0] is not None)]
+        available=len(candidates)
+        picks=[(h,peer,None) for h,peer in candidates[:a.sample]]
     if not picks:raise ValueError('指定型号、预算或对照条件无交集。未切换其他题库。')
     lib={}
     desc={}
-    for h,peer in picks[:a.sample]:
-        k,v=metadata(h,a.model,peer,a.cap or 8192,a.timeout,'fixed' if a.baseline else 'selected_by_outcome')
+    for h,peer,label in picks:
+        policy='fixed' if a.baseline or label else 'selected_by_outcome'
+        k,v=metadata(h,a.model,peer,a.cap or 8192,a.timeout,policy)
+        if label:v['direction']=label
+        if low:v.update(budget_profile(load()[h],models))
         lib[k]=v|dict(_messages=one(load()[h]['question']))
         desc[k]=v
-    return lib,list(lib),desc,dict(panel=a.panel,models=models,requested=a.sample,available=len(picks),
-          selected=len(lib),shortfall=max(0,a.sample-len(lib)),single_gold=a.single_gold,
-          fit_budget=a.fit_budget,baseline=a.baseline,holdout=a.panel!=PANELS[0])
+    return lib,list(lib),desc,dict(panel=a.panel,models=models,requested=a.sample,available=available,
+          selected=len(lib),shortfall=a.sample-len(lib),single_gold=a.single_gold,
+          directions=directions,low_cost=low,fit_budget=a.fit_budget,baseline=a.baseline,holdout=a.panel!=PANELS[0])

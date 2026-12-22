@@ -319,10 +319,43 @@ def external(bank,stage,directory,ids):
             require(q['url'].startswith('https://')and q.get('source_id'),'提供公开地址与来源编号')
             bank.add(key,q['messages'],stage=stage,task='Human Behavior Bench'if stage=='survey'else '对话',url=q['url'],source_id=q['source_id'],target=str(q.get('target','')),public_answer=str(q.get('public_answer','')),public_model=q.get('public_model'),reference_sha=sha(packed(q)))
 
+FACTS_URL=WEB+'facts-parametric-public-examples'
+
+
+def facts(bank,path,ids):
+    """Import a bounded selection of 1-based CSV data records, never inference results."""
+    require(path.is_file() and path.stat().st_size<=MAX_EP,'请提供本地 FACTS CSV 或 ZIP，最大 32 MiB')
+    chosen=[int(n) for n in ids.split(',')]
+    require(1<=len(chosen)<=100 and min(chosen)>0 and len(set(chosen))==len(chosen),'请选择 1–100 个不重复的正整数数据行号')
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            members=[m for m in z.infolist() if Path(m.filename).name=='FACTS-Parametric-public.csv']
+            require(len(members)==1 and members[0].file_size<=MAX_EP,'FACTS 压缩包内容不符合预期')
+            raw=z.read(members[0])
+    else:raw=path.read_bytes()
+    digest=sha(raw)
+    reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig'),newline=''))
+    require(reader.fieldnames==['url','query','answer','topic'],'FACTS 字段不匹配')
+    wanted=set(chosen)
+    selected={}
+    for n,row in enumerate(reader,1):
+        if n in wanted:selected[n]=row
+        if len(selected)==len(chosen):break
+    require(len(selected)==len(chosen),'FACTS 行号越界')
+    for n in chosen:
+        row=selected[n]
+        require(None not in row and all(row[k] and row[k].strip() for k in ('query','answer','topic')),'缺题面、金标或分类')
+        validated(one(row['answer']+' '+row['topic']))
+        bank.add('FACTS-'+str(n),one(row['query']),stage='facts',task='FACTS Parametric',
+                 mode='SSE',target=row['answer'],topic=row['topic'],url=FACTS_URL,
+                 locator=f'CSV data record {n}',source_id=str(n),reference_sha=sha(row['query'].encode()),
+                 source_sha=digest,evidence='公开参考答案，缺逐题原模型响应')
+
+
 def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description='由公共对局或本地公开样本构建题库。仅 --online 读取 Kaggle')
-    p.add_argument('stage',choices=['public','history','roles','document','memory','mrcr','dialog','survey'])
+    p.add_argument('stage',choices=['facts','public','history','roles','document','memory','mrcr','dialog','survey'])
     p.add_argument('--game',choices=['word-art','word-association'],default='word-art')
     p.add_argument('--role',choices=['clue','guess'],default='clue')
     choice=p.add_mutually_exclusive_group()
@@ -337,7 +370,10 @@ def main():
     scan=a.scan if a.scan is not None else (12 if a.online or a.archive else 100)
     require(1<=a.count<=scan<=100 and a.offset>=0,'检查 count、scan 和 offset')
     bank=Bank()
-    if a.stage in ('public','history','roles'):
+    if a.stage=='facts':
+        require(a.source and a.ids,'FACTS 需要 --source 和 --ids')
+        facts(bank,a.source,a.ids)
+    elif a.stage in ('public','history','roles'):
         require(a.public_model or a.any_model,'需要 --public-model；允许跨型号时显式选择 --any-model')
         prepare_game(a,bank)
     else:

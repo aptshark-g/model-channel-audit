@@ -4,6 +4,8 @@
 
 [Skill 入口](SKILL.md) · [公开数据地址与选题](references/sources.md) · [执行阶段](references/stages.md) · [指标口径](references/metrics.md)
 
+已有结果可离线检查计量终态、输出倍率、首包至正文等待、公开输出 P50/P90 与重复错答。新增[双向型号区分与低成本选题](references/validation.md#双向型号区分和低成本选题)、[FACTS 公开样本导入](references/sources.md#facts-parametric-金标核对)及[单变量复验](references/stages.md#控制变量复验)。默认不自动追加模型请求。
+
 ## 安装和离线自检
 
 需要 Python 3.10 或更高版本。按需读取 Kaggle 公开数据时需要 curl。首次安装到 Codex 的个人技能目录后，开启新会话并使用 `$model-channel-audit`。

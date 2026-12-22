@@ -1,11 +1,17 @@
 ---
 name: model-channel-audit
-description: Use the 95-sample Kaggle base bank, explicit Claude and Gemini contrast panels and separate validation panels or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
+description: Use the 95-sample Kaggle base bank, explicit Claude and Gemini contrast panels and separate validation panels or an explicit local bank to compare delivery, speed and answer differences. Use for Token 计量审计、输出上限与推理档位复验、双向型号区分、FACTS 金标、渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
 
 优先使用随包提供的 95 道 Kaggle 公开题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
+
+## 计量异常与降智争议
+
+- 已有结果先用 offline。默认核对计量终态、固定倍率、报告超限、首包至正文、同题公开输出分位数和重复错答，见[用量与等待](references/metrics.md#用量与等待复核)。无新模型调用。仅凭接口字段不能推断实际扣费。
+- 对比两个型号的差异时，先预览 suite --panel contrast-four --directional。低成本优先可加 --low-cost。见[双向对照](references/validation.md#双向型号区分和低成本选题)。事实知识可另选[FACTS](references/sources.md#facts-parametric-金标核对)。
+- 触顶、档位或连接异常时，按[控制变量复验](references/stages.md#控制变量复验)展示 --caps、--efforts 或 --retry-tls 的适用条件和总预算。只在获准后执行。默认不补发、不自动提档、不切接口。缺少完整终态的用量不可当作最终消耗。
 
 ## 扩展区分题和独立验证
 

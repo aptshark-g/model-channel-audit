@@ -27,7 +27,7 @@ from report import ROOT,write,csvfile,scoring
 from diagnosis import decide
 from transport import request,sha,redact,api_for,wire_body,ROUTES
 
-STAGES=('quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
+STAGES=('facts','quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
 from prepare import validated,bundled,model_match
 from functools import lru_cache
 BANK=None
@@ -126,6 +126,7 @@ def plan(a):
     if getattr(a,'caps',None) is not None or getattr(a,'efforts',None) is not None:
         return experiment_plan(a)
     lib=local() if a.stage in ('quick','speed','svg') else selected_catalog(a)
+    if a.stage=='facts' and not BANK:raise ValueError('请先用 prepare.py facts 从公开 CSV 建立本地题库。')
     if a.stage=='speed':
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
         lib['COPY-64']=dict(task='固定抄写',target=text,mode='SSE',evidence='本地合成输出速度题')
@@ -188,7 +189,7 @@ def plan(a):
             for protocol,bodymsgs,variant in variants:
                 body=wire_body(api,a.model,bodymsgs,limit,protocol=='SSE',effort,a.no_usage,getattr(a,'adaptive',False))
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
-                meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
+                meta={k:v[k] for k in ['url','locator','topic','source_sha','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
                 meta.update(descriptions.get(case,{}))
                 if not extended and 'public_model' in v:
                     meta['reference_scope']='内置同型号公开对局，参数另核' if model_match(a.model,v['public_model']) else '指定题号跨型号参考，不可归因为同型号退化'
@@ -239,6 +240,10 @@ def grade(r,body):
     r['answer']=text[:160]
     if task in ('计算','倒序','固定抄写'):
         r['grade']='correct' if text==target else 'wrong'
+    elif task=='FACTS Parametric':
+        if target and ' '.join(text.casefold().split())==' '.join(target.casefold().split()):
+            r['grade']='correct'
+        else:r.update(grade='review',notes='非精确命中，需人工核对别名、数值和日期表达')
     elif task==four.TASK:
         found=four.FINAL.search(text)
         if not found:
@@ -289,6 +294,9 @@ def budget_lines(jobs):
             yield name+' 无同型号有效公开回答'
             continue
         n=m['ref_n']
+        if 'direction' in m:yield name+' 对照方向 '+m['direction']
+        if 'input_p90' in m:
+            yield f"{name} 参考各维最大 P90，输入 {m['input_p90']}，输出 {m['output_p90']}，耗时 {m['seconds_p90']} 秒"
         if 'gold_columns' in m:
             yield (f"{name} {m['answer_rule']}，合法列随机命中 {m['random_legal_pct']}%，"
                    f"输出 P50/P90 {m['ref_output_p50']}/{m['ref_output_p90']}，"
@@ -755,6 +763,9 @@ def main():
             cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
             cmd.add_argument('--extra-svg',action='store_true')
         if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
+        if name!='inventory':
+            cmd.add_argument('--directional',action='store_true',help='按 A 强、B 强和双方稳定三组取同题，不跨组补齐')
+            cmd.add_argument('--low-cost',action='store_true',help='按公开输入输出和耗时 P90 取低成本区分题')
         cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
         cmd.add_argument('--panel',choices=('main','reserve')+panels.PANELS)
         cmd.add_argument('--single-gold',action='store_true',help='区分题只取唯一最优列')
@@ -769,6 +780,9 @@ def main():
     if a.cmd in ('plan','live') and a.stage=='suite' and (a.caps is not None or a.efforts is not None):
         raise ValueError('上限或档位实验请使用单阶段 public 或 recheck。')
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
+    if getattr(a,'directional',False) or getattr(a,'low_cost',False):
+        if a.panel!='contrast-four':raise ValueError('方向和成本筛选仅适用于 contrast-four。')
+        if a.directional and a.stage!='suite':raise ValueError('双向对照请用 suite。')
     if getattr(a,'paired',False) and a.stage!='suite':raise ValueError('多型号同题复核请选择 suite。')
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None

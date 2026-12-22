@@ -9,7 +9,38 @@ MODELS=['claude-fable-5-1','claude-fable-5-2','claude-opus-5-5']
 MODELS+=['gemini-4-'+n for n in ('argon','argon-vertex','carbon','carbon-eap','hydrogen','neon')]
 
 
-def export(out):
+def reverse_index(model):
+    """One row per source observation, without emitting questions or validation answers."""
+    from prepare import bundled,model_match
+    from panels import ART
+    import four
+    for v in bundled().items.values():
+        if v['task']==four.TASK:
+            groups=four.matrix()[v['reference_sha']]
+            for name,g in groups.items():
+                if model and not model_match(model,name):continue
+                for eid,answer,ct,seconds,pt in g['valid']:
+                    yield dict(model=name,panel=v['panel'],case=v['id'],reference_sha=v['reference_sha'],
+                               episode=eid,locator=v['locator'],url=four.URL+'?select='+str(eid)+'.json',
+                               public_answer=answer,pt=pt,ct=ct,seconds=seconds)
+        elif not model or model_match(model,v['public_model']):
+            yield dict(model=v['public_model'],panel='base',case=v['id'],reference_sha=v.get('reference_sha'),
+                       episode=v['source_id'],locator=v['locator'],url=v['url'],public_answer=v.get('public_answer'),
+                       pt=v.get('public_pt'),ct=v.get('public_ct'),seconds=v.get('public_s'))
+    for h,d in load().items():
+        for name,g in d['groups'].items():
+            if model and not model_match(model,name):continue
+            for eid,answer,ct,seconds,pt in g['valid']:
+                url=four.URL if d['task']==four.TASK else ART
+                entry=dict(model=name,panel=d['panel'],case='K'+h[:16],reference_sha=h,
+                           episode=eid,locator=d['locator'],url=url+'?select='+str(eid)+'.json')
+                if d['panel']==PANELS[0]:entry.update(public_answer=answer,pt=pt,ct=ct,seconds=seconds)
+                yield entry
+
+
+def export(out,model=None):
+    from report import ROOT
+    if ROOT==out.resolve() or ROOT in out.resolve().parents:raise ValueError('请使用 Skill 外的新目录。')
     out.mkdir(parents=True,exist_ok=False)
     details=[]
     summary=[]
@@ -49,10 +80,14 @@ def export(out):
                         '参考对局号':v['ref_games'],'对照对局号':v.get('baseline_games'),'定位':v['locator'],'原题链接':v['url']})
     for name,rows in [('models',summary),('pairs',pairs),('evidence',details)]:
         csvfile(out/(name+'.csv'),rows)
+    csvfile(out/'episodes.csv',reverse_index(model),
+            'model panel case reference_sha episode locator url public_answer pt ct seconds'.split())
     print('Offline panel inventory',len(summary),len(pairs),len(details))
 
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('--out',required=True,type=Path)
-    export(p.parse_args().out)
+    p.add_argument('--index-model',help='仅限定 episodes.csv 的公开参考型号')
+    args=p.parse_args()
+    export(args.out,args.index_model)

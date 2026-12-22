@@ -879,7 +879,51 @@ def test_tls_reconnect():
         require((result['verdict']=='complete')==(n==2 and not persistent),'no replay after a send')
 
 
+def test_directional():
+    import panels
+    import panel_inventory
+    names=['claude-fable-5-1','claude-fable-5-2']
+    a=Namespace(stage='suite',stages='public',model=','.join(names),endpoint=None,ids=None,repeat=1,
+        timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,check_model=False,
+        reference=None,baseline=None,paired=False,contrast_only=False,sample=6,with_challenge=False,
+        evidence=None,panel='contrast-four',fit_budget=False,single_gold=False,directional=True,low_cost=False)
+    jobs,info,_=audit.suite_plan(a)
+    counts=info['sampling']['directions']
+    require(counts['A_high']['selected']==0 and info['sampling']['shortfall']==2,'preserve directional gaps')
+    require(len(jobs)==8 and len({m['board_sha'] for m,b in jobs})==4,'deduplicated independent boards')
+    for (left,x),(right,y) in zip(jobs[:4],jobs[4:]):
+        require(x['messages']==y['messages'] and left['direction']==right['direction'],'same inputs')
+        require(left['baseline_n']==right['ref_n'] and left['baseline_hits']==right['ref_hits'],'opposite baseline')
+        require(right['ref_rate']>=.8 and (left['ref_rate']<=.4 if left['direction']=='B_high' else left['ref_rate']>=.8),'direction')
+    a.directional=False
+    a.low_cost=True
+    a.model='gemini-4-hydrogen'
+    del a.paired_models
+    jobs,info,_=audit.suite_plan(a)
+    cost=[m['input_p90']+m['output_p90'] for m,b in jobs]
+    require(cost and cost==sorted(cost) and all(m['seconds_p90']<=210 and m['output_p90']<=8192 for m,b in jobs),'bounded resource ranking')
+    index=list(panel_inventory.reverse_index(a.model))
+    require(index and all(prepare.model_match(a.model,r['model']) for r in index),'reverse model lookup')
+    require(all('public_answer' not in r for r in index if r['panel'].startswith('verify-')),'held-out outcomes')
+
+
+def test_facts(tmp):
+    path=tmp/'sample.zip'
+    with zipfile.ZipFile(path,'w') as z:
+        z.writestr('FACTS-Parametric-public.csv','url,query,answer,topic\nsource,Sample one,Secret gold,Sample\nsource,Sample two,Other,Topic\n')
+    bank=prepare.Bank()
+    prepare.facts(bank,path,'2,1')
+    require(list(bank.items)==['FACTS-2','FACTS-1'],'CSV records and order')
+    v=bank.items['FACTS-1']
+    require(json.loads(bank.payload[v['payload']])==prepare.one('Sample one'),'no answer leakage')
+    for text,expected in [(' secret   GOLD ','correct'),('alias','review')]:
+        row=v|dict(visible_text=text,verdict='complete')
+        audit.grade(row,{})
+        require(row['grade']==expected and report.summary([row])['core_n']==0,'only gold, no model baseline')
+
+
 def run():
+    test_directional()
     test_experiments()
     test_tls_reconnect()
     test_metering()
@@ -889,6 +933,7 @@ def run():
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
+        test_facts(tmp)
         test_runner(tmp)
         test_doctor(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
@@ -935,7 +980,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()
