@@ -33,7 +33,7 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL" --stag
 
 ## 离线优先
 
-直接使用当前已安装目录，无需先打开 GitHub 或检测 Kaggle。默认用 audit.py find、show 和 plan public 读取内置题。显式 --bank 优先。未指定题号时 public 优先选同型号首轮猜图，最多三个不同对局。找不到同型号就说明缺口，跨型号需用户明确指定或同意，禁止静默替换。只把原题消息发给模型。
+直接使用当前已安装目录，无需先打开 GitHub 或检测 Kaggle。默认用 audit.py find、show 和 plan public 读取内置题。显式 --bank 优先。未指定题号时 public 优先选同型号公开命中题，最多三题。单次命中不能证明稳定，公开未命中单列挑战，不进核心保留率。按[证据分层](references/sources.md#分层和证据)核对同题重复依据。找不到同型号就说明缺口，跨型号需用户明确指定或同意，禁止静默替换。只把原题消息发给模型。
 
 仅在用户要求扩展题库、刷新或指定其他样本时尝试 prepare.py --online。Kaggle 访问失败时使用符合原筛选条件的内置快照，告知来源、实际题数和不足。若用户要求最新数据，旧快照只能作为补充。某阶段缺题不影响已授权的 quick、speed 和 svg。真实模型请求仍需目标接口可达、授权及安全凭证，收到异常仍执行停止策略。
 

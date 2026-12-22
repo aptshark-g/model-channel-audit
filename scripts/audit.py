@@ -1,5 +1,6 @@
 """Offline by default. Requires an exact dry-run digest, HTTPS destination and a fresh credential for live mode."""
 import argparse
+import selection
 import difflib
 import getpass
 import gzip
@@ -76,14 +77,18 @@ def plan(a):
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
         lib['COPY-64']=dict(task='固定抄写',target=text,mode='SSE',evidence='本地合成输出速度题')
     chosen=a.ids.split(',') if a.ids else select(a.stage,a.model)
-    if not BANK and not a.ids and a.stage in ('public','protocol'):
-        # Default to a small, same-model sample with distinct episodes.
-        eligible=[lib[k] for k in chosen if model_match(a.model,lib[k]['public_model'])]
-        eligible.sort(key=lambda v:(v['task']!='Word Art',v.get('round',1),v.get('role')=='guess',-int(v['source_id'])))
-        episodes={}
-        for v in eligible:episodes.setdefault(v['source_id'],v['id'])
-        chosen=list(episodes.values())[:3]
-        if not chosen:raise ValueError('没有同型号内置对照。用 find 查题，经确认后指定 --ids 跨型号对比，或提供 --bank。其他阶段可独立执行。')
+    sampling=None
+    descriptions={}
+    if a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False)):
+        anchor=getattr(a,'reference',None) or a.model
+        baseline=getattr(a,'baseline',None)
+        if not valid_model(anchor) or baseline and not valid_model(baseline):raise ValueError('无效参考型号')
+        records=selection.evidence(getattr(a,'evidence',None))
+        descriptions={k:selection.describe(v,records,baseline) for k,v in lib.items()
+                      if v.get('stage')=='public' and (a.ids or model_match(anchor,v.get('public_model','')))}
+        if not a.ids:
+            chosen,sampling=selection.choose(lib,anchor,getattr(a,'sample',3),getattr(a,'with_challenge',False),descriptions)
+            if not chosen:raise ValueError('没有符合筛选条件的公开原答命中题。用 find 查题，挑战题或非唯一答案须显式选取。')
     if a.cap is not None and not 1<=a.cap<=131072:raise ValueError('输出上限不合法')
     if not 1<=a.repeat<=10 or not 1<=a.timeout<=1800 or not 0<=a.interval<=600:raise ValueError('检查重复次数、间隔和超时')
     if not valid_model(a.model):raise ValueError('型号无效')
@@ -121,7 +126,8 @@ def plan(a):
                 body=wire_body(api,a.model,bodymsgs,limit,protocol=='SSE',effort,a.no_usage)
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
                 meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
-                if not BANK and 'public_model' in v:
+                meta.update(descriptions.get(case,{}))
+                if 'public_model' in v:
                     meta['reference_scope']='内置同型号公开对局，参数另核' if model_match(a.model,v['public_model']) else '指定题号跨型号参考，不可归因为同型号退化'
                 meta.update(api=api,case=case,id=f'{len(jobs)+1:03d}-{case}',stage=a.stage,repeat=rep,variant=variant,mode=protocol,
                        cap=limit,effort=effort,include_usage='stream_options'in body,nmsg=len(bodymsgs),input_chars=sum(len(m['content']) for m in bodymsgs),
@@ -132,6 +138,7 @@ def plan(a):
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
               attempts=len(jobs),input_bytes=sum(v['bytes_in'] for v,_ in jobs),output_cap=sum(v['cap']for v,_ in jobs),
               items=[v for v,_ in jobs])
+    if sampling:info['sampling']=sampling
     if getattr(a,'check_model',False):
         if not a.endpoint:raise ValueError('核对型号需要目标地址')
         info['catalog']=models_url(a.endpoint)
@@ -200,6 +207,7 @@ def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+    if info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('catalog'):print('模型目录 GET × 1',info['catalog'])
     if info.get('skipped_stages'):print('缺少同型号题，已跳过',info['skipped_stages'])
@@ -304,14 +312,17 @@ def suite_plan(a):
     jobs=[]
     skipped=[]
     short_cases={}
+    sampling=None
     for stage in stages:
-        if stage=='public' and not any(model_match(a.model,v['public_model']) for v in catalog().values()):
+        if stage=='public' and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
+                v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in catalog().values()):
             skipped.append(stage)
             continue
         opts=argparse.Namespace(**vars(a))
         opts.stage=stage
         opts.ids='P1' if stage=='svg' else None
-        batch,_,_=plan(opts)
+        batch,part,_=plan(opts)
+        if stage=="public":sampling=part.get("sampling")
         for meta,body in batch:
             if stage in ('quick','speed'):
                 key=meta['request_sha']
@@ -326,6 +337,7 @@ def suite_plan(a):
     info=dict(endpoint=a.endpoint,model=a.model,stage='suite',stages=stages,skipped_stages=skipped,
               timeout=a.timeout,interval=a.interval,attempts=len(jobs),items=[m for m,_ in jobs],
               input_bytes=sum(m['bytes_in'] for m,_ in jobs),output_cap=sum(m['cap'] for m,_ in jobs))
+    if sampling:info['sampling']=sampling
     if a.check_model:info['catalog']=models_url(a.endpoint)
     return jobs,info,sha(json.dumps(info,sort_keys=True,ensure_ascii=False))[:20]
 
@@ -528,6 +540,14 @@ def main():
     for command in ('start','models','plan','live'):
         sub.choices[command].add_argument('--api',choices=tuple(ROUTES))
         sub.choices[command].add_argument('--context-stdin',action='store_true',help='接收运行器通过安全管道传入的单条任务 JSON')
+    for name in ('start','plan','live'):
+        cmd=sub.choices[name]
+        cmd.add_argument('--reference')
+        cmd.add_argument('--baseline')
+        cmd.add_argument('--sample',type=int,default=3)
+        cmd.add_argument('--with-challenge',action='store_true')
+        cmd.add_argument('--evidence',type=Path)
+        cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if a.cmd in ('models','start','plan','live'):

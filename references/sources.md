@@ -2,7 +2,7 @@
 
 | 想查什么 | 公开地址 | 推荐起点 | 对照依据 |
 |---|---|---|---|
-| ASCII 图形推断 | [Kaggle Word Art 对局 ZIP](https://www.kaggle.com/datasets/kaggle/word-art-gameplay) · [评分代码](https://github.com/Kaggle/kaggle-environments/blob/master/kaggle_environments/envs/word_art/harness.py) | 先取 3 个独立对局第 1 轮第 1 猜，再单选第 4–6 轮同角色首猜 | 同一步的公开提交、上一状态 target_word 与模型实答分列 |
+| ASCII 图形推断 | [Kaggle Word Art 对局 ZIP](https://www.kaggle.com/datasets/kaggle/word-art-gameplay) · [评分代码](https://github.com/Kaggle/kaggle-environments/blob/master/kaggle_environments/envs/word_art/harness.py) | 先筛公开原答逐字命中题，优先不同对局和轮次，记录同题重复依据 | 同一步的公开提交、上一状态 target_word 与模型实答分列 |
 | 词语联想 | [Kaggle Word Association 对局](https://www.kaggle.com/datasets/kaggle/word-association-gameplay) · [榜单](https://www.kaggle.com/benchmarks/kaggle/word-association) | 3 个不同棋盘的第一轮提示者，再测猜词者 | 比提示合法性、提示覆盖数、己方命中与陷阱。不同合法提示无唯一标准答案 |
 | 结构绘图 | [Tihu 鹈鹕规则](https://tihu.app/rules/) · [公开图库](https://tihu.app/) · [火烈鸟变体](https://habr.com/ru/articles/1102976/) | 鹈鹕骑自行车 3 次，火烈鸟骑独轮车 1 次 | 同型号、档位、日期公开样例，检查鸟种、轮数、车架、坐姿、脚踏、错位 |
 | 行为预测 | [Human Behavior Bench 公开题](https://www.tryrehearsals.com/human-behavior-bench) · [Kaggle](https://www.kaggle.com/benchmarks/rehearsals/human-behavior-bench/leaderboard) | 车险续保、支付方式、订阅涨价、负债认知 | 比百分比绝对误差。分清人类数据、公开模型预测与新预测 |
@@ -71,3 +71,13 @@ python3 -B "$S/scripts/prepare.py" survey --source "$D/raw" --ids survey1 --out 
 - 其他来源按 ID 读取单题 JSON，如 update.json。memory 取清洗版原始单条记录，保留 question_id、question_date、question、answer、answer_session_ids、haystack_sessions、haystack_dates 和 haystack_session_ids。
 - mrcr 从公开 parquet 选择单行导出为 needle.json，保留 prompt、answer、desired_msg_index、n_needles、random_string_to_prepend。校验指定位次及完整答案后构造 S/L。大文件下载和 parquet 转换独立于推理程序，优先使用已有缓存。
 - survey 与 dialog 接受人工核对的文本样本，字段为 url、source_id、messages，可另给 target、public_model、public_answer。survey 的 target 为 0–100 的整数。仅传合法授权的公开样例。改写题标明改写，禁止冒充官方复跑。
+
+## 分层和证据
+
+默认 public 最多 3 题，按公开原模型筛选。可用 --reference 固定公开参考型号。Word Art 的金标与公开答案忽略大小写后逐字比较。多解题、无金标题和近似词需手动复核。一个公开提交只算一次 single，两个观测标为 limited。它们可填补缺额，不能用于稳定题或区分题保留率。原答未命中只进 challenge。显式 --ids 保留用户选择，报告仍分层。外部题库按原选题执行，加 --stratify 启用此规则。
+
+使用 --sample 20 --with-challenge 生成目标配额，稳定 8、区分 7、波动 3、挑战 2。默认不选挑战，前三类按权重重新分配。用最大余数取整。缺额优先补区分、稳定、单次命中、有限证据、波动。不同公开对局和轮次优先，不重复题面，不用错题补空。计划列出实际构成。--ids 不受配额限制。
+
+可用 --evidence 指定已核实的本地 JSONL，每行四个非空字符串 payload、model、source、answer。payload 是同一题面消息的 SHA-256，source 是独立实测来源编号，answer 是按同一规则提取的猜词。先按原题、参数、角色和版本核验独立性，不要复制公开原答或把被测渠道的本批结果当基线。程序拒绝同一题同一型号重复来源，无法证明外部来源真实独立。--baseline 指定经核实的对照型号。
+
+稳定要求含公开命中在内至少 3 次且命中率 ≥80%。区分还要求对照型号同题至少 3 次且命中率 ≤40%。20% 至不足 80% 为波动，低于 20% 或公开原答未命中为挑战。难度代理为 1 减参考命中率，区分度为两组命中率差。阈值用于筛查，不能据此证明模型替换。当前快照没有足够重复观测，不能宣称满足配额。

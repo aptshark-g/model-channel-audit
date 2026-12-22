@@ -435,6 +435,20 @@ def test_snapshot(tmp):
     jobs,_,_=audit.plan(a)
     require(len(jobs)==len({v['source_id'] for v,_ in jobs})==3,'default distinct episodes')
     require(all(prepare.model_match(a.model,v['public_model']) and v['round']==1 for v,_ in jobs),'same-model default')
+    a.model='claude-fable-5-1'
+    sample,stats,_=audit.plan(a)
+    require({m['target'] for m,b in sample}=={'TORCH','BODYGUARD'} and stats['sampling']['shortfall']==1,'no floor effect')
+    require(all(m['stratum']=='single' for m,b in sample),'single matches kept separate')
+    import selection
+    require(selection.quotas(20,True)==dict(stable=8,contrast=7,variable=3,challenge=2),'target weights')
+    v=bank.items[sample[0][0]['case']]
+    records={v['payload']:[dict(model=model,answer=answer,source=str(i)) for i,(model,answer) in enumerate(
+        [(a.model,v['target'])]*2+[('baseline','wrong')]*3)]}
+    require(selection.describe(v,records,'baseline')['stratum']=='contrast','confirmed contrast')
+    records[v['payload']].pop()
+    require(selection.describe(v,records,'baseline')['stratum']=='stable','insufficient contrast evidence')
+    records[v['payload']][0]['answer']='wrong'
+    require(selection.describe(v,records,'baseline')['stratum']=='variable','observed variation')
     a.model='unlisted'
     try:audit.plan(a)
     except ValueError:pass
