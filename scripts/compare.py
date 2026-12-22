@@ -12,7 +12,7 @@ def comparable(model):
     return raw.removesuffix('@default')
 
 def signature(x):
-    return tuple(x.get(k) for k in ('payload','mode','cap','effort','include_usage'))
+    return tuple(x.get(k) for k in ('payload','mode','cap','effort','include_usage'))+(x.get('api','chat'),)
 
 def paired(left,right):
     def groups(rows):
@@ -25,7 +25,7 @@ def paired(left,right):
     for key in sorted(set(a)&set(b),key=str):
         for n,(x,y) in enumerate(zip(a[key],b[key]),1):
             both=x.get('verdict')==y.get('verdict')=='complete'
-            row=dict(payload=key[0],mode=key[1],cap=key[2],effort=key[3],include_usage=key[4],
+            row=dict(payload=key[0],mode=key[1],cap=key[2],effort=key[3],include_usage=key[4],api=key[5],
                      occurrence=n,both_complete=both,same_model=x.get('model')==y.get('model'))
             for prefix,r in [('a',x),('b',y)]:
                 for k in ['id','endpoint','model','rid','at','status','grade','verdict','first','sec','pt','ct','rt','answer']:

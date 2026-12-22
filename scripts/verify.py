@@ -64,6 +64,61 @@ def test_protocol():
 import prepare
 import compare
 
+def test_native():
+    root='https://example.invalid/proxy/v1'
+    msgs=[dict(role='user',content='hello')]
+    secret=secrets.token_hex(16)
+    msg=dict(type='message',id='m',model='demo',content=[dict(type='thinking',thinking='private'),
+             dict(type='text',text='OK')],stop_reason='end_turn',
+             usage=dict(input_tokens=5,cache_read_input_tokens=3,cache_creation_input_tokens=2,output_tokens=2))
+    start=dict(type='message_start',message=msg|dict(content=[],stop_reason=None))
+    text=dict(type='content_block_delta',delta=dict(type='text_delta',text='OK'))
+    stop=dict(type='message_delta',delta=dict(stop_reason='end_turn'),usage=dict(output_tokens=2))
+    end=dict(type='message_stop')
+    resp=dict(object='response',status='completed',model='demo',id='r',output=[
+        dict(type='reasoning',summary=[dict(text='private')]),
+        dict(type='message',content=[dict(type='output_text',text='OK')])],
+        usage=dict(input_tokens=10,output_tokens=2,total_tokens=12,output_tokens_details=dict(reasoning_tokens=1)))
+    delta=dict(type='response.output_text.delta',delta='OK')
+    complete=dict(type='response.completed',response=resp)
+    for api,plain,events in [('responses',resp,[delta,complete]),('anthropic',msg,[start,text,stop,end])]:
+        endpoint=connect.normalize(root,api)
+        require(connect.models_url(endpoint)==root+'/models','catalogue root')
+        for stream in (False,True):
+            body=transport.wire_body(api,'demo',msgs,40,stream,'default',False)
+            require('stream_options' not in body and body['stream']==stream,'native options')
+            if api=='responses':
+                require(body['input']==msgs and body['max_output_tokens']==40 and not body['store'] and 'messages' not in body,'Responses body')
+            else:require(body['messages']==msgs and body['max_tokens']==40,'Messages body')
+            raw=b''.join(packet(x) for x in events) if stream else json.dumps(plain).encode()
+            mime='text/event-stream' if stream else 'application/json'
+            data=f'HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len(raw)}\r\n\r\n'.encode()+raw
+            def mock(self):self.sock=Wire(data)
+            with patch.object(transport.Connection,'connect',mock),patch.object(Wire,'sendall',autospec=True) as send:
+                r=transport.request(endpoint,body,secret,5)
+                sent=b''.join(call.args[1] for call in send.call_args_list).lower()
+                require((b'x-api-key:' in sent)==(api=='anthropic') and (b'authorization:' in sent)==(api=='responses'),'native authentication')
+                require((b'anthropic-version:' in sent)==(api=='anthropic'),'version')
+            require(r['verdict']=='complete' and r['visible_text']=='OK' and 'private' not in str(r),'native output')
+            require(r['usage_state']=='complete' and (r['pt'],r['ct'])==(10,2),'token mapping')
+            require((r['first'] is not None)==stream,'native first')
+    for api,events,want in [
+        ('anthropic',[start,text,stop],'missing_terminal'),
+        ('anthropic',[start,text,stop,end,end],'protocol'),
+        ('anthropic',[start,text,stop|dict(delta=dict(stop_reason='max_tokens')),end],'length_partial'),
+        ('responses',[delta],'missing_terminal'),
+        ('responses',[delta,complete,complete],'protocol'),
+        ('responses',[delta,dict(type='response.incomplete',response=resp|dict(status='incomplete',incomplete_details=dict(reason='max_output_tokens')))],'length_partial'),
+        ('responses',[dict(type='response.failed',response=dict(status='failed',error=dict(code='failed',message='failed')))],'inband_error'),
+        ('responses',[delta,complete|dict(response=resp|dict(output=[dict(type='message',content=[dict(type='output_text',text='OTHER')])]))],'protocol')]:
+        cap=transport.Capture(True,api)
+        for e in events:cap.event(1,json.dumps(e).encode())
+        require(transport.classify(cap.finish()|dict(mode='SSE',status=200))==want,api+' '+want)
+    try:connect.normalize(root+'/messages','responses')
+    except ValueError:pass
+    else:raise AssertionError('mixed target and protocol')
+
+
 def test_metrics():
     c=transport.Capture(True)
     for t,val in [(.1,{'content':' '}),(.2,{'reasoning_content':'not-visible'}),(5.5,{'content':'OK'}),
@@ -342,6 +397,7 @@ def test_zip64():
 def run():
     test_protocol()
     test_metrics()
+    test_native()
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
@@ -377,6 +433,7 @@ def run():
         row=jobs[1][0]|dict(model='demo',endpoint='https://example.invalid/v1/chat/completions',status=200,verdict='complete',visible_text='{"guess":"TENT"}',sec=1)
         audit.grade(row,jobs[1][1])
         require(row['grade']=='correct','public answer is not gold')
+        require(not list(compare.paired([row],[row|dict(api='responses')])),'API mismatch')
         require(len(list(compare.paired([row],[row|dict(cap=7)])))==0,'cap mismatch')
         require(len(list(compare.paired([row],[row|dict(sec=2)])))==1,'matched inputs')
         require(next(compare.enrich([row],b.items))['matched_case']==row['case'],'match by hash')

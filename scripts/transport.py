@@ -1,4 +1,4 @@
-"""Bounded one-shot Chat Completions transport. Offline parser shares the live path."""
+"""Bounded one-shot text transport. Offline parser shares the live path."""
 import hashlib
 import http.client
 import json
@@ -16,6 +16,33 @@ def redact(text, secret=''):
 def sha(data):
     return hashlib.sha256(data if isinstance(data,bytes) else data.encode()).hexdigest()
 
+ROUTES={'chat':'/chat/completions','anthropic':'/messages','responses':'/responses'}
+
+def api_for(endpoint):
+    path=urlsplit(endpoint).path
+    for name,suffix in ROUTES.items():
+        if path.endswith(suffix):return name
+    raise ValueError('接口路径不匹配')
+
+def auth_headers(endpoint,token):
+    if api_for(endpoint)=='anthropic':
+        return {'x-api-key':token,'anthropic-version':'2023-06-01'}
+    return {'Authorization':'Bearer '+token}
+
+def wire_body(api,model,msgs,limit,stream,effort,no_usage):
+    if api=='responses':
+        body=dict(model=model,input=msgs,max_output_tokens=limit,stream=stream,store=False)
+        if effort!='default':body['reasoning']={'effort':effort}
+        return body
+    body=dict(model=model,messages=msgs,max_tokens=limit,stream=stream)
+    if api=='anthropic':
+        if effort!='default':raise ValueError('Messages 未配置模型特定的推理选项，请使用默认档位')
+        return body
+    if stream and not no_usage:body['stream_options']={'include_usage':True}
+    if effort!='default':body['reasoning_effort']=effort
+    return body
+
+
 def visible(obj):
     val=obj.get('content')
     if isinstance(val,list):
@@ -23,9 +50,11 @@ def visible(obj):
     return val if isinstance(val,str) else ''
 
 class Capture:
-    def __init__(self, stream):
+    def __init__(self, stream, api='chat'):
         self.stream=stream
-        self.r=dict(done=False if stream else None,frames=0,data_frames=0,heartbeats=0,
+        self.api=api
+        self.event_name=None
+        self.r=dict(api=api,done=False if stream else None,frames=0,data_frames=0,heartbeats=0,
                     reason_frames=0,invalid=0,usage=False,usage_frames=0,first=None,last=None,
                     first_reason=None,terminal_at=None,terminal_count=0)
         self.parts=[]
@@ -45,6 +74,8 @@ class Capture:
             self.flush()
         elif line.startswith(b':'):
             r['heartbeats']+=1
+        elif line.startswith(b'event:'):
+            self.event_name=line[6:].strip().decode('utf8','replace')
         elif line.startswith(b'data:'):
             self.pending.append((t,line[5:].lstrip()))
         elif line.startswith(b'{'):
@@ -57,6 +88,7 @@ class Capture:
         if self.pending:
             self.event(self.pending[-1][0],b'\n'.join(x[1] for x in self.pending))
             self.pending=[]
+        self.event_name=None
 
     def terminal(self,t):
         r=self.r
@@ -66,7 +98,7 @@ class Capture:
             return
         r.update(done=True,terminal_at=t)
 
-    def usage(self,u):
+    def usage(self,u,initial=False):
         if u is None:return
         r=self.r
         r['usage_frames']+=1
@@ -81,6 +113,16 @@ class Capture:
         fields=dict(pt=u.get('prompt_tokens'),ct=u.get('completion_tokens'),total=u.get('total_tokens'),
                     rt=out.get('reasoning_tokens'),text_tokens=out.get('text_tokens'),
                     output_tokens=u.get('output_tokens'),cached=inp.get('cached_tokens'),cache_write=inp.get('cache_write_tokens'))
+        if self.api!='chat':
+            details=u.get('output_tokens_details') or {}
+            inputs=u.get('input_tokens_details') or {}
+            if not isinstance(details,dict) or not isinstance(inputs,dict):
+                r['usage_malformed']=True
+                inputs,details={},{}
+            fields=dict(pt=u.get('input_tokens'),ct=None if initial else u.get('output_tokens'),
+                        total=u.get('total_tokens'),rt=details.get('reasoning_tokens'),
+                        cached=u.get('cache_read_input_tokens',inputs.get('cached_tokens')),
+                        cache_write=u.get('cache_creation_input_tokens'))
         for k,v in fields.items():
             if v is None:continue
             if type(v) is int and v>=0:r[k]=v
@@ -88,6 +130,7 @@ class Capture:
 
     def text(self,t,text):
         if not text:return
+        if not isinstance(text,str):raise ValueError()
         r=self.r
         self.parts.append(text)
         r['frames']+=1
@@ -103,9 +146,87 @@ class Capture:
         self.r['reason_frames']+=1
         if self.stream and self.r['first_reason'] is None:self.r['first_reason']=t
 
+    def fail(self,err):
+        r=self.r
+        r['error']=str(err.get('message') or 'API error') if isinstance(err,dict) else str(err)
+        if isinstance(err,dict):
+            r['error_code']=str(err.get('code') or err.get('type') or '')
+            r['error_type']=str(err.get('type') or '')
+
+    def messages_event(self,t,o):
+        r=self.r
+        kind=o.get('type')
+        if kind=='ping':
+            r['heartbeats']+=1
+            return
+        if not self.stream or kind=='message_start':
+            obj=o['message'] if self.stream else o
+            if obj.get('type')!='message':raise ValueError()
+            for key,field in [('returned','model'),('response_id','id')]:
+                if isinstance(obj.get(field),str):r[key]=obj[field]
+            self.usage(obj.get('usage'),initial=self.stream)
+            for block in obj.get('content',[]):
+                if block.get('type')=='text':self.text(t,block.get('text'))
+                elif block.get('type')=='thinking':self.reason(t)
+            if self.stream:return
+            delta=obj
+        elif kind in ('content_block_start','content_block_delta'):
+            block=o['delta'] if kind=='content_block_delta' else o['content_block']
+            if block.get('type') in ('text','text_delta'):self.text(t,block.get('text'))
+            elif block.get('type') in ('thinking','thinking_delta') and block.get('thinking'):self.reason(t)
+            return
+        elif kind=='message_delta':
+            self.usage(o.get('usage'))
+            delta=o['delta']
+        elif kind=='message_stop':
+            self.terminal(t)
+            return
+        elif kind=='content_block_stop':return
+        else:raise ValueError()
+        stop=delta.get('stop_reason')
+        if stop:
+            r['native_finish']=str(stop)
+            r['finish']={'end_turn':'stop','stop_sequence':'stop','max_tokens':'length'}.get(stop,'abnormal')
+
+    def responses_event(self,t,o):
+        r=self.r
+        kind=o.get('type','')
+        if self.stream:
+            if kind=='response.output_text.delta':
+                self.text(t,o['delta'])
+                return
+            if kind.startswith('response.reasoning') and kind.endswith('.delta'):
+                self.reason(t)
+                return
+            if kind not in ('response.completed','response.incomplete','response.failed'):
+                if not kind.startswith('response.'):raise ValueError()
+                return
+            self.terminal(t)
+            obj=o['response']
+            if obj.get('status')!=kind.split('.')[1]:raise ValueError()
+        else:obj=o
+        if obj.get('object','response')!='response':raise ValueError()
+        for key,field in [('returned','model'),('response_id','id')]:
+            if isinstance(obj.get(field),str):r[key]=obj[field]
+        self.usage(obj.get('usage'))
+        if obj.get('error') or obj.get('status')=='failed':
+            self.fail(obj.get('error') or 'response.failed')
+            return
+        text=''.join(visible(v) for v in obj.get('output',[]) if v.get('type')=='message')
+        if not self.stream:self.text(t,text)
+        elif text and text!=''.join(self.parts):r['protocol_error']=True
+        status=obj.get('status')
+        reason=(obj.get('incomplete_details') or {}).get('reason')
+        r['native_finish']=str(reason or status)
+        r['finish']='stop' if status=='completed' else 'length' if status=='incomplete' and reason=='max_output_tokens' else 'abnormal'
+
     def event(self,t,line):
         r=self.r
         if line.strip()==b'[DONE]':
+            if self.api=='responses' and r['done'] and not r.get('done_trailer'):
+                r['done_trailer']=True
+                return
+            if self.api!='chat':r['invalid']+=1
             self.terminal(t)
             return
         if r['done']:
@@ -118,12 +239,12 @@ class Capture:
             r['data_frames']+=1
             for k,field in [('returned','model'),('response_id','id')]:
                 if isinstance(o.get(field),str):r[k]=o[field]
-            if o.get('error'):
-                err=o['error']
-                r['error']=str(err.get('message') or err) if isinstance(err,dict) else str(err)
-                if isinstance(err,dict):
-                    r['error_code']=str(err.get('code') or err.get('type') or '')
-                    r['error_type']=str(err.get('type') or '')
+            if o.get('error') or o.get('type')=='error':
+                self.fail(o.get('error') or o)
+                return
+            if self.api!='chat' and self.event_name and self.event_name!=o.get('type'):raise ValueError()
+            if self.api=='anthropic':return self.messages_event(t,o)
+            if self.api=='responses':return self.responses_event(t,o)
             self.usage(o.get('usage'))
             c=(o.get('choices') or [{}])[0]
             delta=c.get('delta') or c.get('message') or {}
@@ -138,6 +259,9 @@ class Capture:
         r=self.r
         text=''.join(self.parts)
         if not self.stream:r['first']=r['last']=None
+        if self.api=='anthropic' and 'pt' in r:
+            r.setdefault('uncached_input',r['pt'])
+            r['pt']=r['uncached_input']+r.get('cached',0)+r.get('cache_write',0)
         r.update(visible=bool(text.strip()),chars=len(text),text_sha=sha(text),visible_text=text)
         r['usage_state']=usage_state(r)
         r['usage']=r['usage_state']=='complete'
@@ -163,7 +287,7 @@ def classify(r):
     if r.get('failure'):return r['failure']
     if r.get('error'):return 'inband_error'
     if r.get('invalid') or r.get('protocol_error'):return 'protocol'
-    if r.get('mode')=='SSE' and not r.get('done'):return 'missing_done'
+    if r.get('mode')=='SSE' and not r.get('done'):return 'missing_done' if r.get('api','chat')=='chat' else 'missing_terminal'
     if r.get('finish')=='length':return 'length_partial' if r.get('visible')else 'length_empty'
     if not r.get('visible'):return 'empty'
     if r.get('finish')!='stop':return 'abnormal_finish'
@@ -200,14 +324,14 @@ class Connection(http.client.HTTPSConnection):
 
 def request(endpoint, body, token, timeout):
     url=urlsplit(endpoint)
-    if url.scheme!='https' or not url.hostname or url.username is not None or url.query or url.fragment or not url.path.endswith('/chat/completions'):
-        raise ValueError('必须是完整 HTTPS Chat Completions 地址，不接受查询参数或用户信息')
+    if url.scheme!='https' or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError('必须是完整 HTTPS 模型接口地址，不接受查询参数或用户信息')
     if not token or any(ch.isspace() for ch in token):raise ValueError('无效凭证')
     data=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
     sse=body['stream']
-    cap=Capture(sse)
+    cap=Capture(sse,api_for(endpoint))
     r=cap.r
-    r.update(endpoint=endpoint,mode='SSE' if sse else 'JSON',model=body['model'],cap=body['max_tokens'],
+    r.update(endpoint=endpoint,mode='SSE' if sse else 'JSON',model=body['model'],cap=body.get('max_tokens',body.get('max_output_tokens')),
              request_sha=sha(data),status=None,bytes=0,at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='milliseconds'))
     conn=Connection(url.hostname,url.port,timeout=min(timeout,60),context=ssl.create_default_context())
     conn.metrics=r
@@ -219,7 +343,7 @@ def request(endpoint, body, token, timeout):
         conn.connect()
         sock=conn.sock
         sock.settimeout(min(timeout,60))
-        conn.request('POST',url.path,data,{'Authorization':'Bearer '+token,'Content-Type':'application/json',
+        conn.request('POST',url.path,data,{**auth_headers(endpoint,token),'Content-Type':'application/json',
             'Accept':'text/event-stream' if sse else 'application/json','Connection':'close','Accept-Encoding':'identity'})
         r['sent']=elapsed()
         conn.phase='headers'
@@ -267,7 +391,7 @@ def request(endpoint, body, token, timeout):
     cap.finish()
     r['verdict']=classify(r)
     clean={k:redact(v,token) if isinstance(v,str) else v for k,v in r.items()}
-    for k,size in [('error',600),('error_type',96),('error_code',96),('rid',160),('response_id',150),('returned',150),('finish',80)]:
+    for k,size in [('error',600),('error_type',96),('error_code',96),('rid',160),('response_id',150),('returned',150),('finish',80),('native_finish',80)]:
         if k in clean:clean[k]=clean[k][:size]
     return clean
 

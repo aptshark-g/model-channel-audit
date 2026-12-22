@@ -1,6 +1,6 @@
 # Model Channel Audit
 
-一个可安装的 Agent Skill，用公开题和同条件对照审查模型 API 的可用性、速度与回答质量。可独立使用命令行。支持 HTTPS OpenAI 兼容 Chat Completions。
+一个可安装的 Agent Skill，用公开题和同条件对照审查模型 API 的可用性、速度与回答质量。可独立使用命令行。支持 Chat Completions、Anthropic Messages 和 OpenAI Responses 三种 HTTPS 文本接口。
 
 [Skill 入口](SKILL.md) · [公开数据地址与选题](references/sources.md) · [执行阶段](references/stages.md) · [指标口径](references/metrics.md)
 
@@ -21,7 +21,7 @@ python3 -B "$S/scripts/audit.py" plan quick --model example
 
 > 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和一张鹈鹕 SVG 的预算。完成后给我对照报告。
 
-桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认运行两笔 quick，可用 --stages quick,speed,public,svg 明确选择组合测试。
+桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认运行同题 JSON 和 SSE 两笔 quick，可用 --stages quick,speed,public,svg 明确选择组合测试。快测和测速会复用重复的请求，四项最多共 10 笔推理。可用 --api anthropic 或 --api responses 选择原生接口。
 
 ```sh
 python3 -B "$S/scripts/audit.py" start

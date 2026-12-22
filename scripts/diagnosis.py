@@ -117,6 +117,8 @@ def diagnose(row):
         return result('length_limit','达到输出上限，未完整交付','核对上限和推理分项，只有获准才能提高预算复验。','inspect')
     if row.get('terminal_count',0)>1:
         return result('duplicate_terminal','收到重复结束标记','检查代理是否重复追加结束事件。','inspect')
+    if state=='missing_terminal':
+        return result('stream_incomplete','缺少原生流结束事件','核对 Messages 的 message_stop 或 Responses 的完成事件。','inspect')
     if state in ('missing_done','protocol'):
         return result('stream_incomplete' if state=='missing_done' else 'protocol',
                       '缺少流结束标记' if state=='missing_done' else '响应协议异常',

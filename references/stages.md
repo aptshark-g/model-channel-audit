@@ -45,7 +45,7 @@ python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --other "$D/b/re
 - 与公开参考复核按完整消息散列匹配。多条候选依次看原题号和型号，无法唯一确定时不覆盖旧参考。派生题只做内部比较。使用同一冻结题库进行两次实测才能跨渠道对齐。
 - 两份答卷按输入 SHA256、响应模式、上限、档位、是否要求用量逐项匹配，同条件多次采样按发生顺序一一配对。分开报告未配对、双侧完整、A/B 耗时与差值。不同模型可配同题，但需明确标出不同型号、时段及计量口径。
 - 图形、长文主观题和无唯一答案的开放题需人工评阅。协议通过、答案正确、行为相似、计费一致是独立维度。
-- 工具不提供原生协议、真实图片上传、工具执行或压力测试。症状遇到这些边界时说明未验证，不以其他任务替代。
+- 工具不提供真实图片上传、工具执行或压力测试。症状遇到这些边界时说明未验证，不以其他任务替代。
 
 ## New API 与兼容网关排障
 
@@ -69,7 +69,7 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,pu
 
 三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认仅 quick。组合命令按列出的先后顺序运行，各阶段不重复，最多 2 笔 quick、6 笔 speed、3 笔同型号 public 和 1 笔 SVG 鹈鹕 P1。没有同型号样本时仅跳过 public。独立 svg 阶段仍为四笔。quick 和 speed 仅在组合内按完整请求哈希复用，四项合计最多 10 笔推理。单独指定重复采样时保留所有轮次。组合使用一次凭证，首个异常沿用停止规则。
 
-只接受 HTTPS。站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时仅把末尾 /chat/completions 换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
+只接受 HTTPS。默认站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时把相应接口后缀换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
 
 start 在确认计费计划前先发一次目录 GET，取消不再发推理请求。收到 404、405 或 501 可在本机确认已知型号，结果会标明目录未核验。其他目录拒绝、超时、空清单、格式错误或指定型号不在清单时不发推理请求。候选仅供核对。模型目录可见、实际可调用和真实模型身份需要分别核实。
 
@@ -87,8 +87,23 @@ python3 -B "$S/scripts/audit.py" live suite --stages quick,speed,public,svg --en
 | auto | 有 MODEL_AUDIT_API_KEY 时核对绑定地址，否则终端隐藏输入。start 在无终端时还会尝试桌面窗口 |
 | dialog | macOS 调用系统隐藏输入框，其他有桌面的系统使用 Python Tk。需要能够显示窗口。禁止由 Agent 代填或截取密钥 |
 | prompt | 用户在本机交互终端隐藏输入，无法关闭回显时停止 |
-| keychain | 仅 macOS。显式授权后读取现有通用密码条目，服务名为 model-channel-audit，账户名为规范化的完整 Chat Completions URL。无写入、无遍历 |
+| keychain | 仅 macOS。显式授权后读取现有通用密码条目，服务名为 model-channel-audit，账户名为规范化的完整模型接口 URL。无写入、无遍历 |
 | env | 由运行器仅向当前命令注入 MODEL_AUDIT_API_KEY 和 MODEL_AUDIT_ENDPOINT。地址规范化后必须相同。可选 MODEL_AUDIT_MODEL 仅在地址绑定匹配时使用 |
 | stdin | 仅允许用户授权的密钥管理器通过管道传入一行。程序能检查管道类型，调用方仍须确认来源。禁止普通文件重定向、明文命令和临时脚本 |
 
 禁止全局导出、命令跟踪和打印环境。预览及题库准备不注入密钥。目录失败和凭证缺失时查看标准输出，可能尚未创建结果目录。退出 2 为命令参数解析失败，5 为凭证不可用，6 为目录或型号核验未通过。收到限流仍以 4 退出。没有桌面且无受信凭证来源时只做离线预览。工具不搜寻宿主的私有配置。
+
+## 接口选择
+
+plan、live、start 和 models 支持 --api chat、--api anthropic、--api responses。站点根地址采用 /v1 前缀。已给出完整路径时自动识别，显式指定冲突则停止。一次计划只请求一种 API。JSON 与 SSE 是同一 API 下的两种传输模式。比较不同 API 时单独列组，不拼入同条件配对。以下均为离线预览。
+
+~~~sh
+python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL" --api anthropic
+python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL" --api responses
+~~~
+
+- Chat Completions 走 /chat/completions，使用 Bearer、messages、max_tokens。
+- [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming) 走 /messages，使用 x-api-key 与 anthropic-version 2023-06-01。仅启用默认推理档位，不把 Chat 的推理参数透传。message_stop 为结束事件。累计用量取末值，输入合计包含未缓存输入、缓存读取与写入。
+- [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/streaming-events) 走 /responses，使用 Bearer、input、max_output_tokens、store=false。流式只拼输出文本增量，完成快照用于复核。response.completed、response.incomplete 和 response.failed 分别表示完成、未完成和失败。允许结束事件后一个可选 DONE，不接受单独 DONE 代替完成事件。
+
+仅测试文本型请求，包括生成 SVG 代码。原生 API 的非文本工具、图片上传和外部操作均不在本次范围内。不能凭接口兼容性推断实际供应商身份。

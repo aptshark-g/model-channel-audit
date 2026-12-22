@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from diagnosis import diagnose
-from transport import Connection,redact
+from transport import Connection,redact,api_for,ROUTES,auth_headers
 
 SOURCES=('auto','env','prompt','stdin','dialog','keychain')
 MAX_LIST=2*1024*1024
@@ -25,8 +25,8 @@ class Cancelled(Exception):
     pass
 
 
-def normalize(address):
-    invalid='请输入 HTTPS 站点、以 /v1 结尾的 API 根路径或完整 Chat Completions 地址。勿输入令牌或控制台网址。'
+def normalize(address,api=None):
+    invalid='请输入 HTTPS 站点、以 /v1 结尾的 API 根路径或完整模型接口地址。勿输入令牌或控制台网址。'
     if not address or not re.fullmatch(r'[!-~]{1,1024}',address) or any(ch in address for ch in '\\?#%') or redact(address)!=address:
         raise ValueError(invalid)
     try:
@@ -45,13 +45,15 @@ def normalize(address):
     if path and (not re.fullmatch(r'(?:/[A-Za-z0-9._~-]+)+',path) or set(path.split('/'))&{'.','..'}):
         raise ValueError(invalid)
     if not path:path='/v1'
-    if path.endswith('/v1'):path+='/chat/completions'
-    if not path.endswith('/chat/completions'):raise ValueError(invalid)
+    if path.endswith('/v1'):path+=ROUTES[api or 'chat']
+    if not path.endswith(tuple(ROUTES.values())):raise ValueError(invalid)
+    if api and not path.endswith(ROUTES[api]):raise ValueError('指定协议与完整地址不匹配')
     return 'https://'+authority+path
 
 
 def models_url(endpoint):
-    return normalize(endpoint).removesuffix('/chat/completions')+'/models'
+    target=normalize(endpoint)
+    return target.removesuffix(ROUTES[api_for(target)])+'/models'
 
 
 def valid_model(value):
@@ -69,7 +71,7 @@ def discover(endpoint,token):
     try:
         conn.connect()
         sock=conn.sock
-        conn.request('GET',url.path,headers={'Authorization':'Bearer '+token,'Accept':'application/json',
+        conn.request('GET',url.path,headers={**auth_headers(endpoint,token),'Accept':'application/json',
                                             'Accept-Encoding':'identity','Connection':'close'})
         response=conn.getresponse()
         status=response.status

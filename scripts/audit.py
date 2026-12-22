@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 from report import ROOT,write
 from diagnosis import decide
-from transport import request,sha,redact
+from transport import request,sha,redact,api_for,wire_body,ROUTES
 
 STAGES=('quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
 from prepare import validated,bundled,model_match
@@ -87,7 +87,8 @@ def plan(a):
     if a.cap is not None and not 1<=a.cap<=131072:raise ValueError('输出上限不合法')
     if not 1<=a.repeat<=10 or not 1<=a.timeout<=1800 or not 0<=a.interval<=600:raise ValueError('检查重复次数、间隔和超时')
     if not valid_model(a.model):raise ValueError('型号无效')
-    if a.endpoint:a.endpoint=normalize(a.endpoint)
+    if a.endpoint:a.endpoint=normalize(a.endpoint,getattr(a,'api',None))
+    api=api_for(a.endpoint) if a.endpoint else getattr(a,'api',None) or 'chat'
     if a.stage=='quick' and (a.repeat!=1 or a.mode!='auto'):raise ValueError('quick 保留两次短题，重复请用 speed 或 recheck')
     if a.stage in ('quick','speed')and a.ids:raise ValueError('快速和测速使用专用短题，自选 ID 请用 recheck')
     if a.repeat*len(chosen)>100:raise ValueError('请先划分小批次')
@@ -117,14 +118,12 @@ def plan(a):
                 v['pair']=case
                 variants=[(mode,[dict(role='user',content='\n'.join(x['role']+' '+x['content'] for x in msgs))],'flat'),(mode,msgs,'roles')]
             for protocol,bodymsgs,variant in variants:
-                body=dict(model=a.model,messages=bodymsgs,max_tokens=limit,stream=protocol=='SSE')
-                if body['stream'] and not a.no_usage:body['stream_options']={'include_usage':True}
-                if effort!='default':body['reasoning_effort']=effort
+                body=wire_body(api,a.model,bodymsgs,limit,protocol=='SSE',effort,a.no_usage)
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
                 meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
                 if not BANK and 'public_model' in v:
                     meta['reference_scope']='内置同型号公开对局，参数另核' if model_match(a.model,v['public_model']) else '指定题号跨型号参考，不可归因为同型号退化'
-                meta.update(case=case,id=f'{len(jobs)+1:03d}-{case}',stage=a.stage,repeat=rep,variant=variant,mode=protocol,
+                meta.update(api=api,case=case,id=f'{len(jobs)+1:03d}-{case}',stage=a.stage,repeat=rep,variant=variant,mode=protocol,
                        cap=limit,effort=effort,include_usage='stream_options'in body,nmsg=len(bodymsgs),input_chars=sum(len(m['content']) for m in bodymsgs),
                        payload=sha(json.dumps(bodymsgs,ensure_ascii=False,separators=(',',':'))),request_sha=sha(packed),
                        historical_pt=v.get('pt',v.get('public_pt')) if v.get('variant') not in ('N','M') else v.get('pt'),bytes_in=len(packed))
@@ -184,8 +183,9 @@ def grade(r,body):
         text=r['visible_text']
         # Only count assistant turns following the repeated needle request.
         ix=gold['desired_msg_index'] if r['variant']=='L' else gold['short_keep_indices'].index(gold['desired_msg_index'])
-        query=body['messages'][ix]['content']
-        answers=[n['content']for m,n in zip(body['messages'],body['messages'][1:]) if m['role']=='user' and m['content']==query and n['role']=='assistant']
+        history=body.get('messages') or body['input']
+        query=history[ix]['content']
+        answers=[n['content']for m,n in zip(history,history[1:]) if m['role']=='user' and m['content']==query and n['role']=='assistant']
         prefix=gold['prefix']
         sim=lambda a:round(difflib.SequenceMatcher(None,text.removeprefix(prefix),a.removeprefix(prefix)).ratio(),6)
         scores=[sim(prefix+v) for v in answers]
@@ -197,7 +197,7 @@ def grade(r,body):
     else:r['grade']='review'
 
 def explain(jobs,info,digest):
-    print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'阶段',info['stage'])
+    print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('public_model',''),v.get('source_id',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
@@ -224,7 +224,7 @@ def credential(source, endpoint):
         source='env' if value is not None else 'prompt'
     try:
         if source=='env':
-            if not bound or normalize(bound)!=endpoint or not value:
+            if not bound or normalize(bound,api_for(endpoint))!=endpoint or not value:
                 raise CredentialError('需要运行器注入凭证及完全相符的目标地址。')
         elif source=='dialog':
             value=dialog('secret','仅在此输入 API Key，不保存。请核对目标地址。\n'+endpoint)
@@ -325,7 +325,7 @@ def interactive(a):
     if not a.endpoint:
         if os.environ.get('MODEL_AUDIT_API_KEY') or a.credential=='env':
             raise CredentialError('注入凭证必须同时绑定目标地址。')
-        a.endpoint=normalize(ask('address','只填写 HTTPS API 地址，请勿在此输入 Key。',window=window))
+        a.endpoint=normalize(ask('address','只填写 HTTPS API 地址，请勿在此输入 Key。',window=window),getattr(a,'api',None))
     if a.model and not valid_model(a.model):raise ValueError('型号无效')
     stages_for_suite(a.stages)
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
@@ -454,11 +454,13 @@ def main():
             cp.add_argument('--credential',choices=SOURCES,default='auto')
     for name in ['find','show','plan','live']:
         sub.choices[name].add_argument('--bank',type=Path)
+    for command in ('start','models','plan','live'):
+        sub.choices[command].add_argument('--api',choices=tuple(ROUTES))
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if a.cmd in ('models','start','plan','live'):
         address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
-        a.endpoint=normalize(address) if address else None
+        a.endpoint=normalize(address,a.api) if address else None
         if a.cmd=='models':
             if not a.endpoint:raise ValueError('请提供模型 API 的 HTTPS 地址')
             result=catalogue(a.endpoint,credential(a.credential,a.endpoint))
@@ -467,7 +469,7 @@ def main():
             return 0
         if not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
-            if binding and normalize(binding)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
+            if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.cmd=='start':
             if not a.out:a.out=Path.home()/'model-audits'/datetime.now().strftime('run-%Y%m%d-%H%M%S-%f')
             return interactive(a)
