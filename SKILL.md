@@ -1,6 +1,6 @@
 ---
 name: model-channel-audit
-description: Use 95 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
+description: Use 95 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
@@ -14,11 +14,20 @@ description: Use 95 bundled offline Kaggle samples or an explicit local bank to 
 3. 用户明确授权本次使用的 Key 或完整连接可由宿主从当前任务上下文安全传入。优先使用可用的单次秘密绑定、受保护的标准输入或运行器环境。见[运行上下文](references/stages.md#运行上下文)。不要把秘密放进命令文本、普通工具参数、聊天回复、脚本、日志或临时文件。不使用 echo、here-document、伪终端、剪贴板抓取或聊天记录扫描。不要声称已注入尚未取得的凭证。
 4. 若只有 Key 无法安全传给进程，保留其余参数，本机隐藏框只补 Key。若本轮已有同站的安全凭证，不要强制 --credential dialog、--connection 或重复询问。缺型号时可用已授权的模型目录让用户选择。字段冲突先停止，不能把密钥发往猜测的站点。
 
+## Agent 先检查接入
+
+Luna、WorkBuddy、Codex 等非交互宿主由 Agent 负责启动、申请权限和切换入口。不要让用户开终端、设置环境变量、运行脚本或重发 Key。仅要求自检时，到 doctor 和离线验收为止，禁止执行 models、start 或 live。
+
+1. 确认实际加载目录 S。运行 `python3 -B "$S/scripts/audit.py" doctor --intent start`。只查目录改用 --intent models，已有明确型号且已批准预算用 --intent live。带上已知的非敏感 --endpoint、--model、--api。解析 stdout 的 JSON，即使退出码非零。核对 public_cases 为 95 和 executor。若只有 35 题、没有 doctor 或返回 reload_skill，优先核对并重新加载正确的安装副本。不要向外发本机路径。
+2. ready 时按 access_args 选择凭证入口。start 自动选择系统窗口，技术故障可切换到只在本机打开的一次性浏览器表单。已绑定凭证则只补缺失项。若预算已批准且凭证绑定有效，用 plan 和 live，避免在无桌面时强行 start。未授权计费时只展示计划。
+3. request_host_permission 时由 Agent 走宿主的原生权限申请。local_input 仅申请本次桌面输入，macOS 获准后用同一目录和参数加 --test-dialog 验证，再在同等权限下启动获准的入口。target_network 仅申请已授权目标的网络访问。Codex 支持时使用精确命令的 require_escalated 和简短理由。不能自行提权、永久授权或把 Key 放入申请。禁止用换入口绕过明确拒绝。取消立即结束。
+4. 无权限工具或无桌面时，查看宿主是否支持单次绑定、专用管道或已授权同目标钥匙串。按 [接入决策](references/stages.md#接入决策) 切换。都没有则保留离线成果，报告具体缺口和零请求事实。只在确实未发送推理时才能这样报告。不要编造宿主能力或自动重发已出站的请求。
+
 ## 按任务选择执行方式
 
 - 仅预览用 plan。只查型号用 models。用户明确批准了阶段和预算且具备受保护的凭证输入时，直接 plan 后按相同参数和计划摘要执行 live，无需弹窗。计划和实测是否包含一次目录 GET 必须一致，只有获准才加 --check-model。
 - 本机需要选型号或确认预算时用 start。常规审查默认展示四阶段预算，每型号最多 13 笔，含全部四张 SVG。多型号 --model A,B 使用首型号题目作共用对照，先确认参考型号和总预算。它会先查目录，再由用户确认计费计划。仅在确实缺少凭证且需要桌面窗口时使用 --credential dialog。只要求基础连通时仅用 quick，不自动扩大测试。
-- 已取得完整连接上下文时直接传给运行器，勿加 --connection。仅当用户要在本机粘贴整段 New API 连接时使用 start --connection。没有桌面时用本机交互终端隐藏输入。若宿主无法安全传入 Key，明确说明这个限制，不要要求用户把 Key 重发到聊天里。
+- 已取得完整连接上下文时直接传给运行器，勿加 --connection。仅当用户要在本机粘贴整段 New API 连接时使用 start --connection。无桌面时由 Agent 选择安全绑定方式。若宿主无法安全传入 Key，明确说明这个限制，不要要求用户把 Key 重发到聊天里。
 
 ```sh
 # S 是实际安装目录，URL 和 MODEL 来自当前任务的非敏感字段。
@@ -49,7 +58,7 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 
 ## Luna、WorkBuddy 与其他执行器
 
-优先读本轮已授权的输入和上下文，按缺失项补齐。只有明确获准时，才可选 --credential keychain 读取与该完整地址绑定的 macOS 钥匙串现有条目。无人值守可以使用受信运行器单次注入的 MODEL_AUDIT_ENDPOINT、MODEL_AUDIT_MODEL、MODEL_AUDIT_API_KEY 或授权的管理器管道。只把密钥交给实际需要它的子进程，禁止打印环境、复制聊天密钥到命令、写包装脚本、生成临时密钥文件或伪造终端。退出 5 表示未取得安全输入，退出 6 表示目录或型号核对失败，二者均未发出推理请求。
+优先读本轮已授权的输入和上下文，按缺失项补齐。只有明确获准时，才可选 --credential keychain 读取与该完整地址绑定的 macOS 钥匙串现有条目。无人值守可以使用受信运行器单次注入的 MODEL_AUDIT_ENDPOINT、MODEL_AUDIT_MODEL、MODEL_AUDIT_API_KEY 或授权的管理器管道。只把密钥交给实际需要它的子进程，禁止打印环境、复制聊天密钥到命令、写包装脚本、生成临时密钥文件或伪造终端。退出 7 表示需宿主协助，退出 5 表示未取得安全输入或参数不匹配，退出 6 表示目录或型号核对失败，二者均未发出推理请求。
 
 ## 遇到错误
 
@@ -68,4 +77,4 @@ python3 -B "$S/scripts/audit.py" find "$MODEL"
 python3 -B "$S/scripts/audit.py" plan public --model "$MODEL"
 ```
 
-prepare --online 读取 Kaggle。models 和 start 查询模型目录，live 仅在预览已包含 --check-model 时查目录。只有 start 确认后或 live 校验摘要后可发起模型测试。模型计费、重复测试和外发报告都需要符合用户给定的范围。公开发布前用 [打包检查](scripts/release.py) 生成含程序、模板、说明与已核验公开样本的 ZIP。
+doctor 默认只检查本机，--network 仅在授权后检查目标 DNS、TCP、TLS。prepare --online 读取 Kaggle。models 和 start 查询模型目录，live 仅在预览已包含 --check-model 时查目录。只有 start 确认后或 live 校验摘要后可发起模型测试。模型计费、重复测试和外发报告都需要符合用户给定的范围。公开发布前用 [打包检查](scripts/release.py) 生成含程序、模板、说明与已核验公开样本的 ZIP。

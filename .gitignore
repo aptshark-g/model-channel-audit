@@ -28,3 +28,5 @@
 !/scripts/visual.py
 !/scripts/four.py
 !/assets/kaggle-four.json
+!/scripts/doctor.py
+!/scripts/local_input.py

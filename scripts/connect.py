@@ -4,6 +4,7 @@ import json
 import re
 import ssl
 import socket
+import local_input
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 from diagnosis import diagnose
 from transport import Connection,redact,api_for,ROUTES,auth_headers
 
-SOURCES=('auto','env','prompt','stdin','dialog','keychain')
+SOURCES=('auto','env','prompt','stdin','dialog','keychain','browser')
 MAX_LIST=2*1024*1024
 MODEL=re.compile(r'[a-zA-Z0-9._:/@-]{1,150}')
 
@@ -169,6 +170,7 @@ def discover(endpoint,token):
 # Static AppleScript only. Non-secret labels and choices are separate arguments.
 DIALOG='''on run argv
     set auditMode to item 1 of argv
+    if auditMode is "probe" then return "compiled"
     set labelText to item 2 of argv
     set titleText to "Model Channel Audit"
     if auditMode is "select" then
@@ -193,13 +195,33 @@ DIALOG='''on run argv
 end run'''
 
 
+class AccessUnavailable(CredentialError):
+    pass
+
+
+def browser_dialog(kind,label,choices=()):
+    try:return local_input.ask_local(kind,label,choices)
+    except local_input.LocalCancelled:raise Cancelled() from None
+    except local_input.LocalUnavailable:
+        raise AccessUnavailable('本机入口不可用。Agent 请检查桌面与回环权限，运行 doctor。') from None
+
+
 def dialog(kind,label,choices=()):
+    try:return native_dialog(kind,label,choices)
+    except AccessUnavailable:
+        if kind in ('probe','selftest'):raise
+        return browser_dialog(kind,label,choices)
+
+
+def native_dialog(kind,label,choices=()):
     try:
         if sys.platform=='darwin':
             p=subprocess.run(['/usr/bin/osascript','-e',DIALOG,'--',kind,label,*choices],
-                             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
-            if p.returncode and b'-128' in p.stderr:raise Cancelled()
-            if p.returncode:raise CredentialError('本机系统对话框不可用，请在交互终端执行。')
+                             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=8 if kind in ("probe","selftest") else 180,env=local_input.desktop_env())
+            if p.returncode and any(code in p.stderr for code in (b'-128',b'-1743')):raise Cancelled()
+            if p.returncode:
+                code='-2741' if b'-2741' in p.stderr else 'unavailable'
+                raise AccessUnavailable(code)
             value=p.stdout.decode().rstrip('\r\n')
         else:
             import tkinter as tk
@@ -207,6 +229,7 @@ def dialog(kind,label,choices=()):
             root=tk.Tk()
             root.withdraw()
             try:
+                if kind=='probe':return 'compiled'
                 if kind=='confirm':
                     value='yes' if messagebox.askyesno('Model Channel Audit',label,parent=root,default='no') else ''
                 else:
@@ -215,8 +238,11 @@ def dialog(kind,label,choices=()):
                                                  show='*' if kind=='secret' else '',initialvalue='')
             finally:root.destroy()
     except (Cancelled,CredentialError):raise
+    except subprocess.TimeoutExpired:
+        if kind in ('probe','selftest'):raise AccessUnavailable('timeout') from None
+        raise Cancelled() from None
     except Exception:
-        raise CredentialError('无法打开本地窗口。请在本机交互终端运行或使用受信运行器。') from None
+        raise AccessUnavailable('unavailable') from None
     if not value:raise Cancelled()
     return value
 
@@ -226,7 +252,7 @@ def keychain(endpoint):
     try:
         p=subprocess.run(['/usr/bin/security','find-generic-password','-s','model-channel-audit',
                           '-a',endpoint,'-w'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,timeout=45)
+                          stderr=subprocess.DEVNULL,timeout=45,env=local_input.desktop_env())
         if p.returncode:raise CredentialError('未取得该完整接口对应的钥匙串条目。')
         return p.stdout.decode('ascii').rstrip('\r\n')
     except (OSError,UnicodeError,subprocess.TimeoutExpired):
@@ -234,6 +260,7 @@ def keychain(endpoint):
 
 
 def ask(kind,label,choices=(),window=False):
+    if window=='browser':return browser_dialog(kind,label,choices)
     if window or not sys.stdin.isatty():
         return dialog(kind,label,choices)
     if choices:

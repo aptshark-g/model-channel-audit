@@ -23,6 +23,12 @@ python3 -B "$S/scripts/audit.py" plan quick --model example
 
 Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感参数直接带入，避免重复填写。宿主支持受保护的上下文传递时，可通过 [MODEL_AUDIT_CONTEXT 或 --context-stdin](references/stages.md#运行上下文) 提供一次性凭证和 New API 连接。进程不会扫描历史聊天。若宿主只有普通文本命令入口，用户在本机隐藏框仅补密钥即可。
 
+## 非交互 Agent 接入
+
+> 加载 model-channel-audit，先运行 doctor。请你申请必要的宿主权限、自动选择可用入口。这次只检查接入，不查目录、不调用模型。
+
+Agent 从安装目录执行 `python3 -B "$S/scripts/audit.py" doctor`，核对执行器指纹和 95 道题。默认无外部请求。macOS 可以加 --test-dialog 实际验证 1 秒自闭窗口。退出 7 时由 Agent 按 [接入决策](references/stages.md#接入决策) 向宿主申请本次权限。退出 8 时先核对安装。窗口不可用且同机桌面允许时，start 自动打开一次性回环表单。取消即停。无界面环境支持按目标绑定的凭证和已批准计划。程序没有权限自行读取聊天记录或替宿主授权。
+
 ## 需要桌面引导时
 
 > 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和四张 SVG 的预算。完成后给我对照报告。
@@ -33,7 +39,7 @@ Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感�
 python3 -B "$S/scripts/audit.py" start
 ```
 
-start 先向同一地址发一次模型目录请求，用户确认前不会发送推理请求。窗口输入在 macOS 使用系统对话框，其他桌面系统需要 Python Tk。无桌面时可使用本机交互终端。请勿把 Key 放入聊天、命令行或脚本。
+start 先向同一地址发一次模型目录请求，用户确认前不会发送推理请求。窗口输入在 macOS 使用系统对话框，其他桌面系统优先使用 Python Tk。系统窗口不可用时可用本机浏览器。请勿把 Key 放入聊天、命令行或脚本。
 
 [无人值守运行说明](references/stages.md#凭证与无人值守运行)涵盖按目标绑定的秘密注入和管道输入。已有结果可直接用 offline，不必重新消费。遇到 503 先看错误码和响应证据，[分清 New API 无渠道、选渠异常和一般服务故障](references/stages.md#new-api-与兼容网关排障)。本地 diagnostics.csv 和反馈草稿含私有运行标识，外发前请筛选。
 
@@ -42,10 +48,10 @@ start 先向同一地址发一次模型目录请求，用户确认前不会发�
 让 Agent 运行以下入口，用户在本机隐藏窗口中粘贴完整连接 JSON。不要把连接字符串发给 Agent。默认展示四阶段预算。仅测试连通请加 --stages quick。
 
 ```sh
-python3 -B "$S/scripts/audit.py" start --connection --credential dialog
+python3 -B "$S/scripts/audit.py" start --connection
 ```
 
-格式仅接受 _type 为 newapi_channel_conn 的 url 和 key 三字段对象。用户先核对目标站点，再获取目录。没有桌面时在交互终端省略 --credential dialog。若显式提供 --endpoint，则导入地址必须与之匹配。
+格式仅接受 _type 为 newapi_channel_conn 的 url 和 key 三字段对象。用户先核对目标站点，再获取目录。若显式提供 --endpoint，则导入地址必须与之匹配。
 
 ## 选择阶段
 

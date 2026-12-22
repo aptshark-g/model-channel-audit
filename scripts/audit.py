@@ -1,5 +1,6 @@
 """Offline by default. Requires an exact dry-run digest, HTTPS destination and a fresh credential for live mode."""
 import argparse
+import doctor
 import selection
 import checkpoint
 import four
@@ -18,7 +19,7 @@ import zipfile
 from pathlib import Path
 from datetime import datetime
 from connect import (model_ids,parse_context,parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
-                     CredentialError,Cancelled,SOURCES)
+                     CredentialError,Cancelled,SOURCES,browser_dialog,AccessUnavailable)
 import xml.etree.ElementTree as ET
 
 from report import ROOT,write,csvfile
@@ -255,8 +256,8 @@ def credential(source, endpoint):
         if source=='env':
             if not bound or normalize(bound,api_for(endpoint))!=endpoint or not value:
                 raise CredentialError('需要运行器注入凭证及完全相符的目标地址。')
-        elif source=='dialog':
-            value=dialog('secret','仅在此输入 API Key，不保存。请核对目标地址。\n'+endpoint)
+        elif source in ('dialog','browser'):
+            value=(browser_dialog if source=='browser' else dialog)('secret','仅在此输入 API Key，不保存。请核对目标地址。\n'+endpoint)
         elif source=='keychain':
             value=keychain(endpoint)
         elif source=='stdin':
@@ -273,7 +274,7 @@ def credential(source, endpoint):
         raise CredentialError('安全凭证输入不可用。') from None
     if value and value.lstrip().startswith('{'):
         _,value=parse_connection(value,expected=endpoint)
-    if not value or not re.fullmatch(r'[!-~]{1,4096}',value) or value in endpoint:
+    if not value or '*' in value or not re.fullmatch(r'[!-~]{1,4096}',value) or value in endpoint:
         raise CredentialError('凭证格式无效。')
     return value
 
@@ -424,6 +425,7 @@ def live(a,jobs,info,digest,context_key=None):
         if not plan_file.is_file() or json.loads(plan_file.read_text())!=info:raise ValueError('续跑计划发生变化，已停止。')
     elif Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     try:secret=context_key or credential(a.credential,a.endpoint)
+    except AccessUnavailable:raise
     except CredentialError as exc:return early_stop('credential_required',str(exc),5,len(jobs))
     if info.get('catalog'):
         a.catalog_at=datetime.now().astimezone().isoformat()
@@ -435,10 +437,10 @@ def live(a,jobs,info,digest,context_key=None):
 
 def import_connection(a,window):
     label='仅在这里粘贴完整的 New API 连接 JSON，不会保存密钥。'
-    if a.credential not in ('dialog','auto','prompt'):
+    if a.credential not in ('dialog','auto','prompt','browser'):
         raise CredentialError('引导导入仅支持本机隐藏窗口或交互终端。')
     if window and a.credential=='prompt':raise CredentialError('需要交互终端。')
-    if window:raw=dialog('secret',label)
+    if window:raw=(browser_dialog if window=='browser' else dialog)('secret',label)
     else:
         try:
             with warnings.catch_warnings():
@@ -448,13 +450,15 @@ def import_connection(a,window):
             raise CredentialError('本机隐藏输入不可用。') from None
     target,secret=parse_connection(raw,a.api,a.endpoint)
     if ask('confirm','即将向以下地址发送密钥以获取模型目录，请核对站点。\n'+models_url(target)+
-           '\n后续推理目标为 '+target+'。终端请输入 yes。',window=window)!='yes':
+           '\n后续推理目标为 '+target+('。' if window else '。终端请输入 yes。'),window=window)!='yes':
         raise Cancelled()
     return target,secret
 
 
 def interactive(a,context_key=None):
     window=a.credential=='dialog' or not sys.stdin.isatty()
+    if a.credential=='browser':window='browser'
+    elif window and a.credential not in ('dialog','prompt'):window=doctor.choose_window()
     importing=getattr(a,'connection',False)
     if not a.endpoint and not importing:
         if os.environ.get('MODEL_AUDIT_API_KEY') or a.credential=='env':
@@ -464,11 +468,11 @@ def interactive(a,context_key=None):
     stages_for_suite(a.stages)
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     if a.credential=='auto' and window and 'MODEL_AUDIT_API_KEY' not in os.environ:
-        a.credential='dialog'
+        a.credential='browser' if window=='browser' else 'dialog'
     if context_key:
         secret=context_key
         if ask('confirm','已收到本次任务绑定的凭证。请确认目录地址及推理目标。\n'+models_url(a.endpoint)+
-               '\n'+a.endpoint+'\n终端输入 yes。',window=window)!='yes':raise Cancelled()
+               '\n'+a.endpoint+('' if window else '\n终端输入 yes。'),window=window)!='yes':raise Cancelled()
     elif importing:
         a.endpoint,secret=import_connection(a,window)
     else:
@@ -491,7 +495,8 @@ def interactive(a,context_key=None):
     explain(jobs,info,digest)
     label=(f"目标 {a.endpoint}\n型号 {a.model}\n执行 "+', '.join(dict.fromkeys(m['stage'] for m,_ in jobs))+
            f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
-           "\n服务方可能收费。确认运行？终端请键入 yes。")
+           "\n服务方可能收费。确认运行？")
+    if not window:label+="终端请键入 yes。"
     if info.get('sampling'):
         dist=info['sampling']
         label+=f"\n公共参考 {dist['anchor']}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
@@ -597,6 +602,7 @@ def main():
     os.umask(0o077)
     p=SafeParser(description='模型渠道质量审查，默认离线')
     sub=p.add_subparsers(dest='cmd',required=True)
+    doctor.register(sub)
     inv=sub.add_parser('inventory')
     inv.add_argument('--out',required=True)
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=50)
@@ -650,6 +656,7 @@ def main():
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
+    if a.cmd=='doctor':return doctor.run(a,task_context,credential)
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if getattr(a,'contrast_only',False):
@@ -660,7 +667,7 @@ def main():
     if a.cmd in ('models','start','plan','live'):
         context_key=task_context(a)
         if getattr(a,'connection',False):
-            os.environ.pop('MODEL_AUDIT_API_KEY',None)
+            if 'MODEL_AUDIT_API_KEY' in os.environ:raise CredentialError('导入连接时请勿同时注入另一个凭证。')
             address=a.endpoint
         else:address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
         a.endpoint=normalize(address,a.api) if address else None
@@ -711,6 +718,8 @@ def main():
         explain(jobs,info,digest)
 if __name__=='__main__':
     try:sys.exit(main())
+    except AccessUnavailable:sys.exit(early_stop('input_unavailable',doctor.PERMISSION_STEP,7,
+                                                 action='request_host_permission',permission='local_input'))
     except CredentialError as exc:sys.exit(early_stop('credential_required',str(exc)))
     except (Cancelled,KeyboardInterrupt):sys.exit(early_stop('cancelled','用户已取消，未发送测试请求。',130))
     except (KeyError,ValueError,FileExistsError) as exc:sys.exit(redact(str(exc)))

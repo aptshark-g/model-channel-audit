@@ -227,6 +227,109 @@ def test_runner(tmp):
         require(audit.live(a,jobs,info,a.send)==4 and send.call_count==1,'no retry on cooldown')
 
 
+def test_doctor(tmp):
+    import doctor
+    import local_input
+    url='https://example.invalid'
+    secret=secrets.token_hex(20)
+    ctx={'MODEL_AUDIT_CONTEXT':json.dumps(dict(url=url,model='demo',key=secret))}
+    bound={'MODEL_AUDIT_API_KEY':secret,'MODEL_AUDIT_ENDPOINT':url}
+    def check(code,action,*args,env=None):
+        with patch.dict(os.environ,env or {},clear=True),patch.object(sys,'argv',['audit.py','doctor',*args]), \
+             redirect_stdout(StringIO()) as buf:
+            require(audit.main()==code,'preflight exit')
+            result=json.loads(buf.getvalue())
+            require(result['action']==action and not result['attempted'] and not result['catalog_requests'],'offline preflight')
+            require(secret not in buf.getvalue() and url not in buf.getvalue() and result['public_cases']==95,'private preflight')
+            return result
+    blocked=dict(loopback='denied',browser_launcher=True)
+    with patch.object(sys,'stdin',StringIO()),patch.object(connect,'native_dialog',side_effect=connect.AccessUnavailable('-2741')), \
+         patch.object(local_input,'capabilities',return_value=blocked) as access, \
+         patch.object(local_input,'launch',side_effect=AssertionError('preflight opened browser')), \
+         patch.object(audit,'discover',side_effect=AssertionError('early catalogue')), \
+         patch.object(audit,'request',side_effect=AssertionError('early inference')):
+        require(check(7,'request_host_permission')['native']=='compile_error_-2741','denied native')
+        require(check(7,'request_host_permission',env=ctx)['headless_bound'],'start needs budget confirmation')
+        require(check(0,'ready','--intent','live',env=ctx)['credential_route']=='context','unattended')
+        require(check(0,'ready','--intent','models',env=bound)['ui']=='none','bound listing')
+        check(5,'check_binding','--endpoint','https://other.invalid',env=bound)
+        check(5,'check_binding',env=ctx|bound)
+        check(5,'needs_secure_binding','--credential','stdin')
+        check(5,'check_target','--network')
+        with patch.object(socket,'create_connection',side_effect=socket.gaierror()):
+            require(check(7,'request_host_permission','--network',env=ctx)['permission']=='target_network','network scope')
+        with patch.object(doctor,'handshake',return_value='tls_failed'):
+            check(6,'check_target','--network',env=ctx)
+        with patch.object(sys,'argv',['audit.py','start','--endpoint',url]),patch.dict(os.environ,ctx,clear=True):
+            try:audit.main()
+            except connect.AccessUnavailable:pass
+            else:raise AssertionError('UI denial before directory')
+        access.return_value=blocked|dict(loopback='available')
+        require(check(0,'ready')['ui']=='browser','automatic browser')
+        with patch.object(connect,'native_dialog',return_value='compiled'):
+            require(check(0,'ready')['ui']=='dialog','native first')
+    with patch.object(connect,'native_dialog',side_effect=connect.Cancelled),patch.object(local_input,'ask_local') as fallback:
+        try:connect.dialog('secret','test')
+        except connect.Cancelled:pass
+        else:raise AssertionError('cancel bypass')
+        require(not fallback.called,'cancel reopened UI')
+    args=['audit.py','start','--endpoint',url,'--stages','quick','--out',str(tmp/'fallback')]
+    with patch.object(sys,'stdin',StringIO()),patch.object(sys,'argv',args),patch.dict(os.environ,{},clear=True), \
+         patch.object(connect,'native_dialog',side_effect=connect.AccessUnavailable('unavailable')), \
+         patch.object(local_input,'capabilities',return_value=dict(browser_launcher=True,loopback='available')), \
+         patch.object(local_input,'ask_local',side_effect=[secret,'demo','yes']) as inputs, \
+         patch.object(audit,'discover',return_value={'models':['demo']}) as listing, \
+         patch.object(audit,'execute',return_value=0) as execute,redirect_stdout(StringIO()) as log:
+        require(audit.main()==0 and listing.call_args.args==(connect.normalize(url),secret),'bound fallback')
+        require([c.args[0] for c in inputs.call_args_list]==['secret','select','confirm'],'only missing items')
+        require(len(execute.call_args.args[1])==2 and execute.call_args.args[-1]==secret,'budget preserved')
+        require(secret not in log.getvalue()+str(inputs.call_args_list),'key not echoed')
+
+
+def test_loopback():
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import urlsplit,urlencode
+    import local_input
+    secret=secrets.token_hex(24)
+    def visit(url,cancel):
+        target=urlsplit(url)
+        origin='http://'+target.netloc
+        def call(method,fields=None,**headers):
+            c=http.client.HTTPConnection(target.hostname,target.port,timeout=3)
+            try:
+                body=urlencode(fields) if fields else None
+                c.request(method,target.path,body,headers)
+                response=c.getresponse()
+                text=response.read().decode()
+                require(secret not in text+str(response.getheaders()),'secret echo')
+                require(response.getheader('Cache-Control')=='no-store','cache')
+                return response.status,text
+            finally:c.close()
+        require(call('GET',Host='example.invalid')[0]==404,'foreign host')
+        status,page=call('GET')
+        require(status==200 and 'type="password"' in page and '<script' not in page,'hidden escaped field')
+        nonce=re.search('name="nonce" value="([^"]+)"',page).group(1)
+        headers={'Content-Type':'application/x-www-form-urlencoded','Origin':origin}
+        fields=dict(nonce=nonce,value=secret)
+        require(call('POST',fields,**(headers|dict(Origin='https://example.invalid')))[0]==403,'foreign origin')
+        require(call('POST',fields|dict(nonce='wrong'),**headers)[0]==403,'nonce')
+        if cancel:fields['cancel']='1'
+        require(call('POST',fields,**headers)[0]==200,'local submission')
+        return target
+    with ThreadPoolExecutor(1) as pool:
+        for cancel in (False,True):
+            futures=[]
+            with patch.object(local_input,'launch',side_effect=lambda url:futures.append(pool.submit(visit,url,cancel))):
+                try:value=local_input.ask_local('secret','<script>',ttl=6)
+                except local_input.LocalCancelled:value=None
+            target=futures[0].result()
+            require(value==(None if cancel else secret),'submit/cancel')
+            with socket.socket() as client:
+                client.settimeout(1)
+                require(client.connect_ex((target.hostname,target.port))!=0,'listener closed')
+    print('PASS · local-only submission, foreign host/origin, nonce, cancellation and shutdown')
+
+
 def test_connection(tmp):
     root='https://example.invalid'
     endpoint=root+'/v1/chat/completions'
@@ -622,6 +725,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         test_runner(tmp)
+        test_doctor(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
         test_start_command(tmp)
         test_resume(tmp)
@@ -667,6 +771,7 @@ def run():
     print('PASS · context, guided and unattended runners + synthetic fixtures + 95 public cases · no network')
 
 if __name__=='__main__':
+    if '--loopback' in sys.argv:test_loopback()
     if '--mac-dialog' in sys.argv:
         require(sys.platform=='darwin','macOS only')
         require(connect.dialog('selftest','系统隐藏框自检，1 秒后自动关闭，无需输入。')=='timeout-ok','real hidden dialog')
