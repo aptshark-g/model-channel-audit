@@ -51,6 +51,26 @@ def normalize(address,api=None):
     return 'https://'+authority+path
 
 
+def parse_connection(raw,api=None,expected=None):
+    """Only the three New API export fields. Never echo malformed input."""
+    def unique(pairs):
+        if len(dict(pairs))!=len(pairs):raise ValueError()
+        return dict(pairs)
+    try:
+        if not isinstance(raw,str) or len(raw)>8192:raise ValueError()
+        obj=json.loads(raw,object_pairs_hook=unique)
+        if not isinstance(obj,dict) or set(obj)!={'_type','url','key'} or obj['_type']!='newapi_channel_conn':
+            raise ValueError()
+        secret=obj['key']
+        if not isinstance(secret,str) or not re.fullmatch(r'[!-~]{1,4096}',secret) or '*' in secret:raise ValueError()
+        if not isinstance(obj['url'],str):raise ValueError()
+        target=normalize(obj['url'],api or (api_for(expected) if expected else None))
+        if secret in target or (expected and target!=expected):raise ValueError()
+    except (ValueError,TypeError,RecursionError):
+        raise CredentialError('连接信息格式无效、密钥已掩码或目标地址不匹配，未发送请求。') from None
+    return target,secret
+
+
 def models_url(endpoint):
     target=normalize(endpoint)
     return target.removesuffix(ROUTES[api_for(target)])+'/models'

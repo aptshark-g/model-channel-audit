@@ -31,6 +31,16 @@ start 先向同一地址发一次模型目录请求，用户确认前不会发�
 
 [无人值守运行说明](references/stages.md#凭证与无人值守运行)涵盖按目标绑定的秘密注入和管道输入。已有结果可直接用 offline，不必重新消费。遇到 503 先看错误码和响应证据，[分清 New API 无渠道、选渠异常和一般服务故障](references/stages.md#new-api-与兼容网关排障)。本地 diagnostics.csv 和反馈草稿含私有运行标识，外发前请筛选。
 
+## 从 New API 导入连接
+
+让 Agent 运行以下入口，用户在本机隐藏窗口中粘贴完整连接 JSON。不要把连接字符串发给 Agent。默认同题快测两次，可按需追加 --stages quick,speed,public,svg。
+
+```sh
+python3 -B "$S/scripts/audit.py" start --connection --credential dialog
+```
+
+格式仅接受 _type 为 newapi_channel_conn 的 url 和 key 三字段对象。用户先核对目标站点，再获取目录。没有桌面时在交互终端省略 --credential dialog。若显式提供 --endpoint，则导入地址必须与之匹配。
+
 ## 选择阶段
 
 | 要回答的问题 | 入口 |

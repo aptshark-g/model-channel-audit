@@ -328,6 +328,37 @@ def test_start_command(tmp):
         require(audit.main()==6 and json.loads(out.getvalue())['skipped']==6,'unattended mismatch')
 
 
+def test_connection_import(tmp):
+    token=secrets.token_hex(18)
+    root='https://example.invalid'
+    record=dict(_type='newapi_channel_conn',key=token,url=root)
+    raw=json.dumps(record)
+    target=root+'/v1/messages'
+    require(connect.parse_connection(raw,'anthropic')==(target,token),'import target')
+    with patch.object(audit,'dialog',return_value=raw):
+        require(audit.credential('dialog',target)==token,'paste in key field')
+    for bad in [raw[:-1],raw[:-1]+',"url":"https://other.invalid"}',
+                json.dumps(record|{'url':'https://other.invalid'}),json.dumps(record|{'key':'***'}),
+                json.dumps(record|{'extra':True}),json.dumps(record|{'_type':'unknown'})]:
+        try:connect.parse_connection(bad,expected=target)
+        except connect.CredentialError as err:require(token not in str(err),'secret reflected')
+        else:raise AssertionError('invalid connection')
+    args=['audit.py','start','--credential','dialog','--connection','--api','anthropic','--out',str(tmp/'import')]
+    with patch.dict(os.environ,{},clear=True),patch.object(sys,'argv',args),patch.object(audit,'dialog',return_value=raw), \
+         patch.object(audit,'ask',side_effect=['no','yes','demo','yes']),patch.object(audit.time,'sleep'), \
+         patch.object(audit,'discover',return_value={'models':['demo']}) as lookup, \
+         patch.object(audit,'request',return_value=dict(endpoint=target,model='demo',sec=1,status=200,
+                       verdict='complete',visible_text='OK')) as send,redirect_stdout(StringIO()) as log:
+        try:audit.main()
+        except connect.Cancelled:pass
+        else:raise AssertionError('connection confirmation bypassed')
+        require(not lookup.called and not send.called,'cancel before discovery')
+        require(audit.main()==0 and lookup.call_count==1 and send.call_count==2,'import flow')
+        require(lookup.call_args.args==(target,token) and send.call_args.args[0]==target,'same target')
+        require(token not in log.getvalue() and all(token.encode() not in f.read_bytes()
+                for f in (tmp/'import').iterdir()),'no persisted credentials')
+
+
 def test_snapshot(tmp):
     bank=prepare.bundled()
     require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
@@ -404,6 +435,7 @@ def run():
         test_runner(tmp)
         with patch.dict(os.environ,{},clear=True):test_connection(tmp)
         test_start_command(tmp)
+        with patch.dict(os.environ,{},clear=True):test_connection_import(tmp)
         with redirect_stdout(StringIO()):test_snapshot(tmp)
         test_zip64()
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)

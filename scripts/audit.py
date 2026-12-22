@@ -14,7 +14,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from datetime import datetime
-from connect import (normalize,models_url,discover,valid_model,ask,dialog,keychain,
+from connect import (parse_connection,normalize,models_url,discover,valid_model,ask,dialog,keychain,
                      CredentialError,Cancelled,SOURCES)
 import xml.etree.ElementTree as ET
 
@@ -242,6 +242,8 @@ def credential(source, endpoint):
             raise CredentialError('缺少安全凭证来源，请使用运行器秘密注入或本地隐藏输入。')
     except (OSError,EOFError,UnicodeError,getpass.GetPassWarning,AttributeError,ValueError):
         raise CredentialError('安全凭证输入不可用。') from None
+    if value and value.lstrip().startswith('{'):
+        _,value=parse_connection(value,expected=endpoint)
     if not value or not re.fullmatch(r'[!-~]{1,4096}',value) or value in endpoint:
         raise CredentialError('凭证格式无效。')
     return value
@@ -320,9 +322,30 @@ def live(a,jobs,info,digest):
     return execute(a,jobs,info,secret)
 
 
+def import_connection(a,window):
+    label='仅在这里粘贴完整的 New API 连接 JSON，不会保存密钥。'
+    if a.credential not in ('dialog','auto','prompt'):
+        raise CredentialError('引导导入仅支持本机隐藏窗口或交互终端。')
+    if window and a.credential=='prompt':raise CredentialError('需要交互终端。')
+    if window:raw=dialog('secret',label)
+    else:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error',getpass.GetPassWarning)
+                raw=getpass.getpass(label+' ')
+        except (OSError,EOFError,getpass.GetPassWarning):
+            raise CredentialError('本机隐藏输入不可用。') from None
+    target,secret=parse_connection(raw,a.api,a.endpoint)
+    if ask('confirm','即将向以下地址发送密钥以获取模型目录，请核对站点。\n'+models_url(target)+
+           '\n后续推理目标为 '+target+'。终端请输入 yes。',window=window)!='yes':
+        raise Cancelled()
+    return target,secret
+
+
 def interactive(a):
     window=a.credential=='dialog' or not sys.stdin.isatty()
-    if not a.endpoint:
+    importing=getattr(a,'connection',False)
+    if not a.endpoint and not importing:
         if os.environ.get('MODEL_AUDIT_API_KEY') or a.credential=='env':
             raise CredentialError('注入凭证必须同时绑定目标地址。')
         a.endpoint=normalize(ask('address','只填写 HTTPS API 地址，请勿在此输入 Key。',window=window),getattr(a,'api',None))
@@ -331,7 +354,10 @@ def interactive(a):
     if Path(a.out).expanduser().exists():raise ValueError('输出目录已存在，请选择新目录')
     if a.credential=='auto' and window and 'MODEL_AUDIT_API_KEY' not in os.environ:
         a.credential='dialog'
-    secret=credential(a.credential,a.endpoint)
+    if importing:
+        a.endpoint,secret=import_connection(a,window)
+    else:
+        secret=credential(a.credential,a.endpoint)
     models=catalogue(a.endpoint,secret,a.model,manual=True)
     if isinstance(models,int):return models
     if models is None:
@@ -434,6 +460,7 @@ def main():
     guided.add_argument('--model')
     guided.add_argument('--endpoint')
     guided.add_argument('--credential',choices=SOURCES,default='auto')
+    guided.add_argument('--connection',action='store_true',help='通过本机隐藏输入导入 New API 连接，不接受命令行密钥')
     guided.add_argument('--out')
     guided.set_defaults(stage='suite',ids=None,repeat=1,mode='auto',cap=None,effort='auto',
                         no_usage=False,interval=2,timeout=210,check_model=True)
@@ -459,7 +486,10 @@ def main():
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
     if a.cmd in ('models','start','plan','live'):
-        address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
+        if getattr(a,'connection',False):
+            os.environ.pop('MODEL_AUDIT_API_KEY',None)
+            address=a.endpoint
+        else:address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
         a.endpoint=normalize(address,a.api) if address else None
         if a.cmd=='models':
             if not a.endpoint:raise ValueError('请提供模型 API 的 HTTPS 地址')
@@ -467,7 +497,7 @@ def main():
             if isinstance(result,int):return result
             print(json.dumps(dict(models=result,attempted=0),ensure_ascii=False))
             return 0
-        if not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
+        if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.cmd=='start':

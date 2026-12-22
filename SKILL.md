@@ -22,6 +22,14 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,pu
 
 模型目录只接受精确匹配，指定型号没列出就停止。目录本身不支持时，交互入口允许用户指定已知型号并确认。不要自行选相近型号。分组可见不保证渠道可用。没有桌面或窗口被沙箱限制时，给出安装目录下可直接粘贴进本机终端的 start 命令，省略 --credential dialog 以使用终端隐藏输入。不要要求用户先配置环境变量。
 
+## New API 整段连接信息
+
+用户提到复制连接或 newapi_channel_conn 时，启动以下入口，让用户自己粘贴到隐藏框。--connection 是开关，不带 JSON 参数。禁止从聊天或剪贴板读取、回显、拼接命令或落盘。导入前不搜索任何已存凭证。先让用户确认目标地址，再查询同站模型目录，最后按用户授权的阶段显示实际预算。若用户只授权两笔快测则不要追加其他阶段。
+
+```sh
+python3 -B "$S/scripts/audit.py" start --connection --credential dialog
+```
+
 ## 离线优先
 
 直接使用当前已安装目录，无需先打开 GitHub 或检测 Kaggle。默认用 audit.py find、show 和 plan public 读取内置题。显式 --bank 优先。未指定题号时 public 优先选同型号首轮猜图，最多三个不同对局。找不到同型号就说明缺口，跨型号需用户明确指定或同意，禁止静默替换。只把原题消息发给模型。
