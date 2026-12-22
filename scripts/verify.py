@@ -536,6 +536,10 @@ def run():
     print('PASS · context, guided and unattended runners + synthetic fixtures + 35 public cases · no network')
 
 if __name__=='__main__':
+    if '--mac-dialog' in sys.argv:
+        require(sys.platform=='darwin','macOS only')
+        require(connect.dialog('selftest','系统隐藏框自检，1 秒后自动关闭，无需输入。')=='timeout-ok','real hidden dialog')
+        print('PASS · macOS hidden dialog')
     with patch.object(socket,'getaddrinfo',side_effect=AssertionError('offline only')),patch.object(socket.socket,'connect',side_effect=AssertionError('offline only')):
         run()
 

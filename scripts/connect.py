@@ -160,19 +160,24 @@ def discover(endpoint,token):
 
 # Static AppleScript only. Non-secret labels and choices are separate arguments.
 DIALOG='''on run argv
-    set kind to item 1 of argv
+    set auditMode to item 1 of argv
     set labelText to item 2 of argv
     set titleText to "Model Channel Audit"
-    if kind is "select" then
+    if auditMode is "select" then
         set selectedItems to choose from list (items 3 thru -1 of argv) with title titleText with prompt labelText
         if selectedItems is false then return ""
         return item 1 of selectedItems
     end if
-    if kind is "confirm" then
+    if auditMode is "confirm" then
         display dialog labelText with title titleText buttons {"Cancel", "Run"} default button "Cancel" cancel button "Cancel"
         return "yes"
     end if
-    if kind is "secret" then
+    if auditMode is "selftest" then
+        set testReply to display dialog labelText with title titleText default answer "" with hidden answer giving up after 1
+        if gave up of testReply then return "timeout-ok"
+        return "closed"
+    end if
+    if auditMode is "secret" then
         return text returned of (display dialog labelText with title titleText default answer "" with hidden answer)
     end if
     return text returned of (display dialog labelText with title titleText default answer "")

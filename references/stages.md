@@ -126,3 +126,7 @@ python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL" -
 - [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/streaming-events) 走 /responses，使用 Bearer、input、max_output_tokens、store=false。流式只拼输出文本增量，完成快照用于复核。response.completed、response.incomplete 和 response.failed 分别表示完成、未完成和失败。允许结束事件后一个可选 DONE，不接受单独 DONE 代替完成事件。
 
 仅测试文本型请求，包括生成 SVG 代码。原生 API 的非文本工具、图片上传和外部操作均不在本次范围内。不能凭接口兼容性推断实际供应商身份。
+
+## macOS 窗口自检
+
+在有桌面的终端运行 python3 -B scripts/verify.py --mac-dialog。应出现 1 秒后自动关闭的隐藏输入框。无需输入，不调用模型。若宿主限制系统窗口，请改用可信终端的隐藏输入或已绑定凭证。
