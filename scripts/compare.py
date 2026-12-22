@@ -4,7 +4,7 @@ from collections import Counter,defaultdict
 import json
 import os
 from pathlib import Path
-from audit import readlog,newdir
+from audit import readlog,newdir,builtin_bank
 from report import csvfile,valid,write
 
 def comparable(model):
@@ -48,7 +48,7 @@ def enrich(rows,catalog):
         if len(matches)!=1:matches=options
         if len(matches)==1:
             v=matches[0]
-            for k in ('public_answer','public_model','target','public_s','public_pt','public_ct','public_rt','url','locator','source_id','reference_sha'):
+            for k in ('public_answer','public_model','target','public_s','public_pt','public_ct','public_rt','public_action','public_first','public_total','public_finish','game_version','module_version','role','round','url','locator','source_id','reference_sha'):
                 if k in v:r[k]=v[k]
             r['matched_case']=v['id']
             r['reference_scope']='输入散列匹配，参数另核'
@@ -61,14 +61,15 @@ def main():
     os.umask(0o077)
     p=argparse.ArgumentParser()
     p.add_argument('--input',required=True,type=Path)
-    dst=p.add_mutually_exclusive_group(required=True)
+    dst=p.add_mutually_exclusive_group()
     dst.add_argument('--other',type=Path);dst.add_argument('--bank',type=Path)
     p.add_argument('--out',required=True)
     a=p.parse_args()
     left=list(readlog(a.input))
     if not left:raise SystemExit('输入文件为空')
-    if a.bank:
-        data=list(enrich(left,json.loads((a.bank/'catalog.json').read_text())))
+    if not a.other:
+        catalog=json.loads((a.bank/'catalog.json').read_text()) if a.bank else builtin_bank().items
+        data=list(enrich(left,catalog))
         dest=newdir(a.out)
         write(dest,data,'本地答卷与公开参考复核')
         print('输入匹配',sum(bool(x.get('matched_case')) for x in data),'/',len(left))

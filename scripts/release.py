@@ -1,21 +1,23 @@
-"""Package only reviewed implementation files, never datasets or runs."""
+"""Package only reviewed implementation files, plus the pinned public subset, never local runs."""
 import argparse
 import hashlib
 import re
 import zipfile
+from prepare import bundled
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md',
+FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json',
        'references/sources.md','references/stages.md','references/metrics.md',
        *['scripts/'+s+'.py'for s in ('audit','prepare','compare','report','transport','diagnosis','verify','release')]]
 def bundle(target):
     out=Path(target).expanduser().resolve()
     if out==ROOT or ROOT in out.parents or out.suffix.lower()!='.zip':raise ValueError('选择安装目录外的新 ZIP')
     tokens=re.compile(rb'(?i)sk-[a-z0-9_-]{18,}|bearer\s+[a-zA-Z0-9._=-]{18,}|AKIA[0-9A-Z]{16}|/(?:Users|home)/[a-z0-9._-]+/|-----BEGIN [A-Z ]*PRIVATE KEY|https?://\d+\.\d+\.\d+\.\d+')
+    bundled()
     files={}
     for name in FILES:
         p=ROOT/name
-        if p.resolve()!=p or not p.is_file() or p.stat().st_size>200000:raise ValueError(name)
+        if p.resolve()!=p or not p.is_file() or p.stat().st_size>(512000 if name=='assets/kaggle-public.json' else 200000):raise ValueError(name)
         data=p.read_bytes()
         if tokens.search(data):raise ValueError('疑似私有信息 '+name)
         files[name]=data

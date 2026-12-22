@@ -1,11 +1,17 @@
 ---
 name: model-channel-audit
-description: Build a local LLM API benchmark from public Kaggle episodes and reference data, then compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Includes offline replay and explicitly authorized Chat Completions probes. Excludes load testing and gateway administration.
+description: Use 35 bundled offline Kaggle samples or an explicit local bank to compare delivery, speed and answer differences. Use for 渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Includes offline replay and explicitly authorized Chat Completions probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
 
-先看 [公开题源、推荐题型及取题方法](references/sources.md)。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。题库和报告按需构建，保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
+优先使用随包提供的 35 道 Kaggle 公开题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
+
+## 离线优先
+
+直接使用当前已安装目录，无需先打开 GitHub 或检测 Kaggle。默认用 audit.py find、show 和 plan public 读取内置题。显式 --bank 优先。未指定题号时 public 优先选同型号首轮猜图，最多三个不同对局。找不到同型号就说明缺口，跨型号需用户明确指定或同意，禁止静默替换。只把原题消息发给模型。
+
+仅在用户要求扩展题库、刷新或指定其他样本时尝试 prepare.py --online。Kaggle 访问失败时使用符合原筛选条件的内置快照，告知来源、实际题数和不足。若用户要求最新数据，旧快照只能作为补充。某阶段缺题不影响已授权的 quick、speed 和 svg。真实模型请求仍需目标接口可达、授权及安全凭证，收到异常仍执行停止策略。
 
 ## 工作流程
 
@@ -27,15 +33,15 @@ description: Build a local LLM API benchmark from public Kaggle episodes and ref
 
 ## 入口示例
 
-将 S 设为本文件所在目录。下面示例在常见 Codex 全局安装位置运行，模型名由调用者提供。前两项纯离线，第三项只访问公开 Kaggle。
+将 S 设为本文件所在目录。以下均为离线示例，其他执行器使用实际安装路径。
 
 ```sh
 S="${CODEX_HOME:-$HOME/.codex}/skills/model-channel-audit"
-D="$HOME/model-audits"
+MODEL="claude-fable-5-2"
 python3 -B "$S/scripts/verify.py"
 python3 -B "$S/scripts/audit.py" plan quick --model "$MODEL"
-python3 -B "$S/scripts/prepare.py" public --online --game word-art --public-model "$MODEL" --round 1 --count 3 --out "$D/art"
-python3 -B "$S/scripts/audit.py" plan public --bank "$D/art" --model "$MODEL"
+python3 -B "$S/scripts/audit.py" find "$MODEL"
+python3 -B "$S/scripts/audit.py" plan public --model "$MODEL"
 ```
 
-只有 prepare --online 读取公开数据，只有 audit live 调用模型。模型计费、重复测试和外发报告都需要符合用户给定的范围。公开发布前用 [打包检查](scripts/release.py) 生成仅含程序、模板和说明的 ZIP。
+只有 prepare --online 读取公开数据，只有 audit live 调用模型。模型计费、重复测试和外发报告都需要符合用户给定的范围。公开发布前用 [打包检查](scripts/release.py) 生成含程序、模板、说明与已核验公开样本的 ZIP。

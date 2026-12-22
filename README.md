@@ -15,7 +15,7 @@ python3 -B "$S/scripts/verify.py"
 python3 -B "$S/scripts/audit.py" plan quick --model example
 ```
 
-自检使用合成数据。预览不联网，不要求密钥。仅显式执行 `audit.py live` 才会调用付费模型。
+自检覆盖合成用例和内置的 35 道 Kaggle 公开题。预览不联网，不要求密钥。仅显式执行 `audit.py live` 才会调用付费模型。
 
 ## WorkBuddy 和其他 Agent
 
@@ -36,7 +36,18 @@ python3 -B "$S/scripts/audit.py" plan quick --model example
 | 长文档、记忆更新、指定轮次找回 | document、memory、mrcr |
 | SVG 生成、行为预测或针对性复核 | svg、survey、recheck |
 
-## 从公开对局构建本地题库
+## 内置题库
+
+安装后无需连接 Kaggle 或 GitHub。先查题、预览，再决定是否授权实际测试。下面两条命令不会访问模型。
+
+```sh
+python3 -B "$S/scripts/audit.py" find claude-fable-5-2
+python3 -B "$S/scripts/audit.py" plan public --model claude-fable-5-2
+```
+
+内含 Kaggle 的 22 道 Word Art 和 13 道 Word Association，附公开提交、模型、对局位置、耗时及用量。按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 节选、去重和整理，详见[署名与题源](references/sources.md)。默认最多选三个同型号不同对局。实测仍需指定可访问的模型接口。
+
+## 可选扩充题库
 
 将 MODEL 换为公开对局中的模型标识。下例只访问 Kaggle 并预览计划。若对应型号没有样本，请根据[数据源说明](references/sources.md)核对版本和档位。
 
@@ -51,6 +62,6 @@ python3 -B "$S/scripts/audit.py" plan public --bank "$D/art" --model "$MODEL"
 
 ## 数据边界
 
-仓库仅提供程序、合成自检、空白模板和题源导航。题库、结果、截图、账单和凭证请留在仓库外。实测报告可能含请求 ID 和模型输出，外发前请脱敏。公开数据按各自来源条款使用。
+发布包仅收录固定公开样本和运行文件。自建题库、实测结果、截图、账单和凭证请留在仓库外。实测报告可能含请求 ID 和模型输出，外发前请脱敏。公开数据按各自来源条款使用。
 
 使用 `python3 -B "$S/scripts/release.py" --out "$HOME/model-channel-audit.zip"` 可在仓库之外生成仅含 Skill 运行文件的 ZIP。

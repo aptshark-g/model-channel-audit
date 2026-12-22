@@ -1,4 +1,4 @@
-"""Run invariant tests without endpoints, secrets, subprocesses or network access."""
+"""Run offline invariants on synthetic cases and the public snapshot."""
 import json
 import os
 import secrets
@@ -145,12 +145,80 @@ def test_runner(tmp):
         require(audit.live(a,jobs,info,a.send)==4 and send.call_count==1,'no retry on cooldown')
 
 
+def test_snapshot(tmp):
+    bank=prepare.bundled()
+    require(Counter(v['task'] for v in bank.items.values())=={'Word Art':22,'Word Association':13},'public types')
+    allowed={'id','payload','nmsg','input_chars','source_id','stage','mode','task','url','locator',
+             'game_version','module_version','reference_sha','public_model','public_s','public_first',
+             'public_pt','public_ct','public_rt','public_total','public_finish','public_action','public_answer',
+             'target','role','round'}
+    for k,v in bank.items.items():
+        require(set(v)<=allowed and v['url'].startswith(prepare.WEB) and v['source_id'].isdigit(),'public fields')
+        require(v['public_model'] and v['public_answer'] and v['public_s']>=0 and v['public_pt']>0,'benchmark')
+        require(('target' in v)==(v['task']=='Word Art'),'open-ended scoring')
+    a=Namespace(stage='public',model='claude-fable-5-2',endpoint=None,ids=None,repeat=1,
+                timeout=30,interval=0,mode='auto',cap=None,effort='auto',no_usage=False)
+    jobs,_,_=audit.plan(a)
+    require(len(jobs)==len({v['source_id'] for v,_ in jobs})==3,'default distinct episodes')
+    require(all(prepare.model_match(a.model,v['public_model']) and v['round']==1 for v,_ in jobs),'same-model default')
+    a.model='unlisted'
+    try:audit.plan(a)
+    except ValueError:pass
+    else:raise AssertionError('silent model switch')
+    a.ids=','.join(bank.items)
+    jobs,_,_=audit.plan(a)
+    require(len(jobs)==35,'explicit subset')
+    for v,body in jobs:
+        require(prepare.packed(body['messages'])==bank.payload[v['payload']],'only original question sent')
+        require('跨型号' in v['reference_scope'],'scope')
+        require(not (set(body)&allowed),'no reference metadata on wire')
+    found=list(compare.enrich([dict(payload=v['payload'],model=a.model) for v,_ in jobs],bank.items))
+    require([r['matched_case'] for r in found]==list(bank.items),'offline comparison')
+    sel=Namespace(stage='public',game='word-art',public_model='claude-fable-5-2',role='clue',round=1,
+                  ids=None,source=None,archive=None,episodes=None,online=False,count=3,scan=None,offset=0)
+    with patch.object(prepare.subprocess,'check_output',side_effect=AssertionError('no network by default')):
+        chosen=prepare.Bank()
+        prepare.prepare_game(sel,chosen)
+        require(len(chosen.items)==3,'offline selection')
+    sel.online=True
+    with patch.object(prepare.subprocess,'check_output',side_effect=prepare.subprocess.CalledProcessError(6,'curl')):
+        recovered=prepare.Bank()
+        prepare.prepare_game(sel,recovered)
+        require(recovered.items==chosen.items and recovered.payload==chosen.payload,'DNS fallback')
+        sel.round=99
+        try:prepare.prepare_game(sel,prepare.Bank())
+        except ValueError:pass
+        else:raise AssertionError('round filter dropped')
+    broken=tmp/'broken.json'
+    broken.write_bytes(prepare.SNAPSHOT.read_bytes()+b' ')
+    with patch.object(prepare,'SNAPSHOT',broken):
+        try:prepare.bundled()
+        except ValueError:pass
+        else:raise AssertionError('accepted altered snapshot')
+
+
+def test_zip64():
+    stream=BytesIO()
+    with patch.object(zipfile,'ZIP64_LIMIT',64),zipfile.ZipFile(stream,'w') as z:
+        z.writestr('1.json',b'{}')
+        z.writestr('2.json',b'x'*70000)
+    data=stream.getvalue()
+    def read_range(game,interval,limit):
+        if interval.startswith('-'):return data[-limit:]
+        start,end=map(int,interval.split('-'))
+        return data[start:end+1]
+    with patch.object(prepare,'web_range',read_range),zipfile.ZipFile(prepare.PublicZip('word-art')) as z:
+        require(z.read('1.json')==b'{}','ZIP64 member via partial reads')
+
+
 def run():
     test_protocol()
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         test_runner(tmp)
+        with redirect_stdout(StringIO()):test_snapshot(tmp)
+        test_zip64()
         a=Namespace(stage='quick',model='demo',endpoint=None,ids=None,repeat=1,timeout=100,interval=1,mode='auto',cap=None,effort='auto',no_usage=False)
         for mode,n in [('quick',2),('speed',6),('svg',4)]:
             a.stage=mode
@@ -181,7 +249,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · synthetic fixtures · no network')
+    print('PASS · synthetic fixtures + 35 public cases · no network')
 
 if __name__=='__main__':
     with patch.object(socket,'getaddrinfo',side_effect=AssertionError('offline only')),patch.object(socket.socket,'connect',side_effect=AssertionError('offline only')):

@@ -21,7 +21,8 @@ from diagnosis import decide
 from transport import request,sha,redact
 
 STAGES=('quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
-from prepare import validated
+from prepare import validated,bundled,model_match
+from functools import lru_cache
 BANK=None
 def readlog(path):
     opener=gzip.open if str(path).endswith('.gz') else open
@@ -29,11 +30,16 @@ def readlog(path):
         for line in f:
             if line.strip():yield json.loads(line)
 
+@lru_cache(maxsize=1)
+def builtin_bank():
+    return bundled()
+
 def catalog():
-    return json.loads((BANK/'catalog.json').read_text()) if BANK else {}
+    return json.loads((BANK/'catalog.json').read_text()) if BANK else builtin_bank().items
 
 def messages(meta):
     if '_messages'in meta:return meta['_messages']
+    if not BANK:return validated(json.loads(builtin_bank().payload[meta['payload']]))
     with zipfile.ZipFile(BANK/'messages.zip') as z:
         name=meta['payload']+'.json'
         if z.getinfo(name).file_size>20*1024**2:raise ValueError('单题过大')
@@ -68,6 +74,14 @@ def plan(a):
         text=' '.join(f'{i:03d}-check' for i in range(1,65))
         lib['COPY-64']=dict(task='固定抄写',target=text,mode='SSE',evidence='本地合成输出速度题')
     chosen=a.ids.split(',') if a.ids else select(a.stage,a.model)
+    if not BANK and not a.ids and a.stage in ('public','protocol'):
+        # Default to a small, same-model sample with distinct episodes.
+        eligible=[lib[k] for k in chosen if model_match(a.model,lib[k]['public_model'])]
+        eligible.sort(key=lambda v:(v['task']!='Word Art',v.get('round',1),v.get('role')=='guess',-int(v['source_id'])))
+        episodes={}
+        for v in eligible:episodes.setdefault(v['source_id'],v['id'])
+        chosen=list(episodes.values())[:3]
+        if not chosen:raise ValueError('没有同型号内置对照。用 find 查题，经确认后指定 --ids 跨型号对比，或提供 --bank。其他阶段可独立执行。')
     if a.cap is not None and not 1<=a.cap<=131072:raise ValueError('输出上限不合法')
     if not 1<=a.repeat<=10 or not 1<=a.timeout<=1800 or not 0<=a.interval<=600:raise ValueError('检查重复次数、间隔和超时')
     if not re.fullmatch('[a-zA-Z0-9._:/@-]{1,150}',a.model) or redact(a.model)!=a.model:raise ValueError('型号无效')
@@ -107,11 +121,13 @@ def plan(a):
                 if body['stream'] and not a.no_usage:body['stream_options']={'include_usage':True}
                 if effort!='default':body['reasoning_effort']=effort
                 packed=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
-                meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','target','pair','source_id','rubric','evidence']if k in v}
+                meta={k:v[k] for k in ['url','locator','reference_sha','task','public_model','public_s','public_ct','public_rt','public_pt','public_answer','public_action','public_first','public_total','public_finish','game_version','module_version','round','role','target','pair','source_id','rubric','evidence']if k in v}
+                if not BANK and 'public_model' in v:
+                    meta['reference_scope']='内置同型号公开对局，参数另核' if model_match(a.model,v['public_model']) else '指定题号跨型号参考，不可归因为同型号退化'
                 meta.update(case=case,id=f'{len(jobs)+1:03d}-{case}',stage=a.stage,repeat=rep,variant=variant,mode=protocol,
                        cap=limit,effort=effort,include_usage='stream_options'in body,nmsg=len(bodymsgs),input_chars=sum(len(m['content']) for m in bodymsgs),
                        payload=sha(json.dumps(bodymsgs,ensure_ascii=False,separators=(',',':'))),request_sha=sha(packed),
-                       historical_pt=v.get('pt'),bytes_in=len(packed))
+                       historical_pt=v.get('pt',v.get('public_pt')) if v.get('variant') not in ('N','M') else v.get('pt'),bytes_in=len(packed))
                 jobs.append((meta,body))
     if not jobs or len(jobs)>100:raise ValueError('单批 1–100 笔，请分批')
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
@@ -301,7 +317,7 @@ def main():
     os.umask(0o077)
     p=SafeParser(description='模型渠道质量审查，默认离线')
     sub=p.add_subparsers(dest='cmd',required=True)
-    c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=25)
+    c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=50)
     h=sub.add_parser('show');h.add_argument('case');h.add_argument('--full',action='store_true')
     r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True,action='append');r.add_argument('--prefix',default='')
     for name in ['plan','live']:
@@ -321,11 +337,10 @@ def main():
         sub.choices[name].add_argument('--bank',type=Path)
     a=p.parse_args()
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
-    if a.cmd in ('find','show') and not BANK:raise ValueError('指定 --bank')
     if a.cmd=='find':
         recs=[v for v in catalog().values() if a.word.casefold()in json.dumps(v,ensure_ascii=False).casefold()]
         for v in recs[:a.limit]:print(v['id'],v.get('public_model') or v.get('model','—'),v['stage'],v['task'],v.get('source_id',''),v.get('url')or'本地自拟')
-        print(len(recs),'entries',BANK/'catalog.json')
+        print(len(recs),'entries',BANK/'catalog.json' if BANK else '内置 Kaggle 快照')
     elif a.cmd=='show':
         v=catalog()[a.case]
         print(json.dumps(v,ensure_ascii=False,indent=2))

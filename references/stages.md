@@ -4,7 +4,7 @@
 |---|---|---|
 | quick | 两笔，短心算 JSON 和倒序 SSE，每笔上限 1024 | 鉴权、可用、有效正文、结束事件和短题正确性。不能比较这两题的协议速度 |
 | speed | 三个固定任务 × 两种协议 | 短题加固定长度抄写。分开看首字、停顿、总耗时和正确交付。不同轮交替协议顺序 |
-| public | 自建公开题库 | 公开模型原答、标准答案、实答差异，标出型号和参数可比性 |
+| public | 默认内置同型号对局，最多 3 题。指定 --bank 时预览所选题库 | 公开模型原答、标准答案、实答差异，标出型号和参数可比性 |
 | svg | P1、P2、P3 鹈鹕，U1 火烈鸟 | 默认上限 16384。静态合法性和人工视觉核对 |
 | protocol | 同一公开题各测 JSON、SSE | 排除提交内容差异，查早断、缺 DONE、空文 |
 | history | 每题 N、H | 从一条原始提示词去往轮，再与有历史的完整单条提示词配对 |
@@ -37,6 +37,7 @@ plan 不联网。按输入长度和服务商实际费率核算预算，输出上
 
 ```sh
 python3 -B "$S/scripts/audit.py" offline --input "$D/a/results.jsonl" --out "$D/review"
+python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --out "$D/vs-builtin"
 python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --bank "$D/art" --out "$D/vs-public"
 python3 -B "$S/scripts/compare.py" --input "$D/a/results.jsonl" --other "$D/b/results.jsonl" --out "$D/vs-channel"
 ```

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import struct
 import zipfile
 from pathlib import Path
 
@@ -52,6 +53,10 @@ class Bank:
         (p/'catalog.json').write_text(json.dumps(self.items,ensure_ascii=False,indent=2),encoding='utf8')
         print(p,len(self.items),'项',len(self.payload),'份独立题面')
 
+class RangeUnavailable(ValueError):
+    pass
+
+
 def web_range(game,interval,limit):
     # Unsigned public Kaggle archive only. Ignore local curl settings and never send a user credential.
     require(game in ('word-art','word-association'),'题库未知')
@@ -59,7 +64,7 @@ def web_range(game,interval,limit):
     cmd=['curl','-q','--fail','--silent','--show-error','--location','--proto','=https','--proto-redir','=https',
          '--max-time','75','--connect-timeout','12','--range',interval,'--max-filesize',str(limit),'--write-out','%{http_code}',url]
     blob=subprocess.check_output(cmd)
-    require(blob[-3:]==b'206'and len(blob)-3<=limit,'公开站未支持局部读取，改用已下载 ZIP')
+    if blob[-3:]!=b'206' or len(blob)-3>limit:raise RangeUnavailable('公开站未支持局部读取')
     return blob[:-3]
 
 class PublicZip(io.RawIOBase):
@@ -70,12 +75,20 @@ class PublicZip(io.RawIOBase):
         self.spent=0
         self.chunks=[]
         tail=web_range(game,'-65557',65557)
-        import struct
         i=tail.rfind(b'PK\x05\x06')
         require(i>=0 and len(tail)-i>=22,'ZIP 目录缺失')
         _,disk,first,_,_,size,offset,comments=struct.unpack_from('<4sHHHHIIH',tail,i)
-        require(not disk and not first and size<=12*1024**2 and offset!=0xffffffff and i+22+comments==len(tail),'多卷或 ZIP64 目录请使用本地 ZIP')
-        self.size=offset+size+22+comments
+        require(not disk and not first and i+22+comments==len(tail),'目录格式无效或分卷 ZIP')
+        if i>=76 and tail[i-20:i-16]==b'PK\x06\x07':
+            _,vol,address,vols=struct.unpack_from('<4sIQI',tail,i-20)
+            sig,length,_,_,disk,first,count,total,size,offset=struct.unpack_from('<4sQHHIIQQQQ',tail,i-76)
+            require(sig==b'PK\x06\x06' and length==44 and not (vol or disk or first)
+                    and vols==1 and count==total and address==offset+size,'不支持该 ZIP64 目录')
+            self.size=address+76+22+comments
+        else:
+            require(offset!=0xffffffff,'缺少 ZIP64 目录')
+            self.size=offset+size+22+comments
+        require(size<=12*1024**2 and len(tail)<=self.size<2**63,'公开 ZIP 目录超过预算或大小异常')
         self.chunks.append((self.size-len(tail),tail))
     def seekable(self):return True
     def tell(self):return self.pos
@@ -152,27 +165,93 @@ def episode(bank,game,eid,ep,stage,want,round_no,role,seen):
                 v.update(task='Word Art',target=label,round=rnd+1)
             else:
                 if stage!='public' or 'Word Association' not in text[:120]:continue
-                if role=='clue' and ('Cluemaster' not in text[:120] or n!=1):continue
-                if role=='guess' and 'Guesser' not in text[:120]:continue
+                if role=='clue' and ('Cluemaster' not in text.splitlines()[0] or n!=1):continue
+                if role=='guess' and 'Guesser' not in text.splitlines()[0]:continue
                 v.update(task='Word Association',role=role)
                 sub=action.get('submission')
                 if role=='clue' and isinstance(sub,dict) and 'clue' in sub and 'number'in sub:
                     v['public_answer']=str(sub['clue'])+' '+str(sub['number'])
-            if stage in ('roles','history'):
-                if PAST not in text:continue
-                shortened,turns=split_history(text)
-                if stage=='roles' and len(turns)<3:continue
-                variants={'N':one(shortened),'H':one(text)}
-                if stage=='roles':variants['M']=turns
-                for var,msgs in variants.items():bank.add(key+'-'+var,msgs,pair=key,variant=var,**v)
-            else:bank.add(key,one(text),**v)
+            if not add_case(bank,key,text,v):continue
             seen.add(digest)
             return True
     return False
 
+def add_case(bank,key,text,fields):
+    stage=fields['stage']
+    if stage not in ('roles','history'):
+        bank.add(key,one(text),**fields)
+        return True
+    if PAST not in text:return False
+    shortened,turns=split_history(text)
+    if stage=='roles' and len(turns)<3:return False
+    variants={'N':one(shortened),'H':one(text)}
+    if stage=='roles':variants['M']=turns
+    for var,msgs in variants.items():bank.add(key+'-'+var,msgs,pair=key,variant=var,**fields)
+    return True
+
+
+SNAPSHOT=ROOT/'assets'/'kaggle-public.json'
+SNAPSHOT_SHA='0e2c5fb195ba2686d4e92c973f47641a5e26c6b454acf09350559513d7c4f332'
+
+def bundled():
+    data=SNAPSHOT.read_bytes()
+    require(sha(data)==SNAPSHOT_SHA,'内置题库校验失败，请重新安装已核验版本')
+    bank=Bank()
+    for row in json.loads(data):
+        prompt=row.pop('prompt')
+        require(sha(prompt.encode())==row['reference_sha'],'公开题面摘要不匹配')
+        bank.add(row.pop('id'),one(prompt),**row)
+    require(len(bank.items)==len(bank.payload)==35,'内置样本缺失或重复')
+    return bank
+
+
+def from_snapshot(a,bank):
+    stock=bundled()
+    task={'word-art':'Word Art','word-association':'Word Association'}[a.game]
+    candidates=[v for v in stock.items.values() if v['task']==task]
+    ids=sorted({v['source_id'] for v in candidates},key=int,reverse=True)
+    if a.episodes:
+        ids=a.episodes.split(',')
+        require(len(ids)==len(set(ids)) and all(x in {v['source_id'] for v in candidates} for x in ids),
+                '指定对局不在内置快照或有重复，未替换为其他题目')
+    else:ids=ids[a.offset:]
+    selected=0
+    for eid in ids[:a.scan]:
+        for v in candidates:
+            if v['source_id']!=eid or not model_match(a.public_model,v['public_model']):continue
+            if a.game=='word-art' and a.round and a.round!=v['round']:continue
+            if a.game=='word-association' and v['role']!=a.role:continue
+            fields={k:value for k,value in v.items() if k not in ('id','payload','nmsg','input_chars')}
+            fields['stage']=a.stage
+            text=json.loads(stock.payload[v['payload']])[0]['content']
+            if not add_case(bank,v['id'],text,fields):continue
+            selected+=1
+            break
+        if selected==a.count:break
+    print('使用内置 Kaggle 快照',SNAPSHOT_SHA[:12],'匹配对局',selected,'请求数',a.count)
+    require(selected,'内置题库没有对应样本，未放宽筛选。可继续 quick、speed、svg 或使用其他已授权题库。')
+
+
+def prepare_game(a,bank):
+    require(not a.source and not a.ids,'公开对局请使用 --episodes 或 --archive')
+    require(a.stage=='public' or a.game=='word-art','历史拆分只适用于 Word Art')
+    require(a.game=='word-art' or not a.round,'词语联想仅支持 --role，不支持 --round')
+    if a.archive:
+        kaggle(a,bank)
+        return
+    if a.online:
+        online=Bank()
+        try:
+            kaggle(a,online)
+        except (subprocess.CalledProcessError,OSError,zipfile.BadZipFile,RangeUnavailable) as exc:
+            print('Kaggle 读取失败',type(exc).__name__,'放弃未完整读取的在线批次，按原筛选条件查内置快照')
+        else:
+            bank.items,bank.payload=online.items,online.payload
+            return
+    from_snapshot(a,bank)
+
+
 def kaggle(a,bank):
-    require(a.stage=='public'or a.game=='word-art','历史拆分只适用于 Word Art')
-    require(a.online or a.archive,'提供 --archive 本地 ZIP 或显式 --online')
     source=PublicZip(a.game) if a.online else a.archive
     seen=set()
     with zipfile.ZipFile(source) as z:
@@ -182,7 +261,7 @@ def kaggle(a,bank):
             require(len(ids)==len(set(ids)) and all(x+'.json'in names for x in ids),'对局号重复或快照中不存在')
             names=[x+'.json' for x in ids]
         else:names=sorted(names,key=lambda x:int(x[:-5]),reverse=True)[a.offset:]
-        for name in names[:a.scan]:
+        for name in names[:a.scan or 12]:
             info=z.getinfo(name)
             if info.file_size>MAX_EP or info.compress_size>12*1024**2:continue
             ep=json.loads(z.read(info))
@@ -245,17 +324,18 @@ def main():
     choice=p.add_mutually_exclusive_group()
     choice.add_argument('--public-model');choice.add_argument('--any-model',action='store_true')
     p.add_argument('--episodes');p.add_argument('--round',type=int)
-    p.add_argument('--count',type=int,default=3);p.add_argument('--offset',type=int,default=0);p.add_argument('--scan',type=int,default=12)
-    inp=p.add_mutually_exclusive_group(required=True)
+    p.add_argument('--count',type=int,default=3);p.add_argument('--offset',type=int,default=0);p.add_argument('--scan',type=int)
+    inp=p.add_mutually_exclusive_group()
     inp.add_argument('--archive',type=Path);inp.add_argument('--online',action='store_true');inp.add_argument('--source',type=Path)
     p.add_argument('--ids');p.add_argument('--out',required=True)
     a=p.parse_args()
     require(not outside(a.out).exists(),'目标目录已存在，请新建')
-    require(1<=a.count<=a.scan<=100 and a.offset>=0,'检查 count、scan 和 offset')
+    scan=a.scan if a.scan is not None else (12 if a.online or a.archive else 100)
+    require(1<=a.count<=scan<=100 and a.offset>=0,'检查 count、scan 和 offset')
     bank=Bank()
     if a.stage in ('public','history','roles'):
         require(a.public_model or a.any_model,'需要 --public-model；允许跨型号时显式选择 --any-model')
-        kaggle(a,bank)
+        prepare_game(a,bank)
     else:
         require(a.source and a.ids,'此阶段使用 --source 和 --ids')
         external(bank,a.stage,a.source,a.ids.split(','))

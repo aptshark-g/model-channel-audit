@@ -10,7 +10,35 @@
 | 多会话记忆 | [LongMemEval 仓库](https://github.com/xiaowu0162/LongMemEval) · [清洗版数据](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/main) | knowledge-update、multi-session、temporal-reasoning、无充分证据各一题 | 比较仅证据会话及完整会话，核对时间和更新 |
 | 精确找回某轮 | [OpenAI MRCR](https://huggingface.co/datasets/openai/mrcr/tree/main) | 8 针样本，先第 2 次、再第 4 次，分长度抽取 | 核对指定次序、前缀、全文与最接近的候选轮次 |
 
-## 自动取题
+## 内置快照与署名
+
+数据由 Kaggle 发布，来源为 [Word Art Gameplay](https://www.kaggle.com/datasets/kaggle/word-art-gameplay) 和 [Word Association Gameplay](https://www.kaggle.com/datasets/kaggle/word-association-gameplay)，两份数据均按 [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/) 提供。分发快照时一并保留本说明。原作者未对本工具背书。
+
+assets/kaggle-public.json 从 23 场对局节选 35 个不同提示词。保留 prompt 原文和公开提交 public_action，将提示词包装为单条 user 消息，统一字段名并将提示词与数字拼为可读的 public_answer。猜图目标来自前一步观测。每条含 URL、对局号、步骤、选手、环境版本及原文 SHA256。public_first、public_s、public_pt、public_ct、public_rt、public_total 和 public_finish 来自该次公开调用。首次 token 和客户端可见首字的口径可能不同。对局非随机抽样，不能据此推算排行榜得分。
+
+| 公开模型末段 | 猜图 | 词语联想 |
+|---|---:|---:|
+| claude-fable-5-2@default | 3 | 0 |
+| claude-fable-5-1@default | 7 | 0 |
+| claude-opus-5-5@default | 6 | 0 |
+| gemini-4-carbon-eap | 6 | 11 |
+| gemini-4-hydrogen | 0 | 1 |
+| gemini-4-neon | 0 | 1 |
+
+### 无网络选题
+
+```sh
+python3 -B "$S/scripts/audit.py" find "Word Art"
+python3 -B "$S/scripts/audit.py" show K127740383-2-3
+python3 -B "$S/scripts/audit.py" plan public --model claude-fable-5-2
+python3 -B "$S/scripts/prepare.py" public --game word-art --public-model claude-fable-5-2 --round 1 --count 3 --out "$D/frozen"
+```
+
+内置 public 和 protocol 先按同型号选题，优先猜图和较早轮次，每个对局一题，最多三个对局。单个对局可含多道题，选择指定动作可用 --ids 加逗号分隔的完整题号。跨型号测试需事先确认。compare.py 省略 --bank 和 --other 时按题面散列从内置快照匹配。
+
+prepare.py 的 public、history、roles 不指定来源时使用内置快照，--archive 只使用指定文件。--online 读取失败会放弃未完成的在线批次并按原过滤条件筛选内置对局，offset 和 scan 按该快照的对局顺序解释。若无匹配则报告缺口，其他独立阶段可继续。最近对局、指定新题和大上下文数据仍需相应外部来源。
+
+## 可选在线扩充与本地归档
 
 先确定公开模型标识。默认严格匹配，未写档位只允许无后缀或 @default。允许显式传入包含厂商路径的完整标识。需要其他模型作为对照时显式使用 --any-model，并按跨型号标注。公开版本标识有变化时不要擅自去掉版本后缀。每个对局最多取一个匹配动作。指定轮次可保证不混入后期历史。筛选条件不看公开答对与否。抽样按对局号降序，非随机总体估计。
 
