@@ -7,6 +7,10 @@ description: Audit model API delivery, latency, token reporting and answer quali
 
 默认离线使用 Kaggle 区分题与独立留出题，另有 95 道基础题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
 
+## 响应证据与拒答
+
+运行前说明在支持私有权限的本机默认保存完整响应体，可能含敏感文本和推理事件。用户禁止保存原文时，预览和执行都加 --no-raw。禁止把原文或整个批次发给第三方。先读 responses.csv，核对拒答、断流和原文完整性，用 audit.py replay --from-run 批次目录在本地重放。见[原始响应与离线重放](references/stages.md#原始响应与离线重放)。拒答计入未交付，单列用量，不算答错。无详情不得猜测原因。
+
 ## 按目标选择测试深度
 
 常规渠道能力审查先预览 plan suite，桌面引导用 start。获准后从短题继续到对应型号的公开题。只查连通可用 quick，已有答卷优先 offline。指定任务、次数、预算或评测标准时按用户范围调整。可只执行相关阶段，例如只比较文本能力用 --stages quick,public。

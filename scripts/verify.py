@@ -1061,6 +1061,68 @@ def test_recency(tmp):
     require(digest!=changed and [m['id'] for m,b in jobs[-2:]]==[m['id'] for m,b in other[-2:]],'bind dates, preserve holdouts')
 
 
+def test_recordings(tmp):
+    import recording
+    run=tmp/'raw'
+    run.mkdir(mode=0o700)
+    secret=secrets.token_hex(24)
+    def capture(i,api,raw,code=200,stream=True,missing=0):
+        mime='text/event-stream' if stream else 'application/json'
+        headers=f'HTTP/1.1 {code} X\r\nContent-Type: {mime}\r\nRequest-Id: demo\r\nContent-Length: {len(raw)+missing}\r\n\r\n'
+        def connect(self):self.sock=Wire(headers.encode()+raw)
+        with patch.object(transport.Connection,'connect',connect):
+            return transport.request('https://example.invalid/v1'+transport.ROUTES[api],
+                dict(model='demo',max_tokens=50,stream=stream),secret,10,recording=run/f'response-{i:04d}.bin')
+    body=b': ping\r\n\r\n'+packet(dict(type='content_block_delta',delta=dict(type='thinking_delta',thinking='private fragment')))+packet(
+        dict(type='content_block_delta',delta=dict(type='text_delta',text='Anal')))
+    def native(extra):
+        return body+b'event: message_delta\n'+packet(dict(type='message_delta',delta=dict(stop_reason='refusal',**extra),
+                usage=dict(output_tokens=12)))+packet(dict(type='message_stop'))
+    info=dict(type='safety',category='demo',explanation='not allowed',extra=3)
+    done=b'data: [DONE]\n\n'
+    part=packet(dict(choices=[dict(delta=dict(content='hello'))]))
+    ok=part+packet(dict(choices=[dict(delta={},finish_reason='stop')],usage=dict(prompt_tokens=4,completion_tokens=2)))+done
+    cases=[
+        ('anthropic',native(dict(stop_details=info)),200,True,0,'refusal','provided'),
+        ('anthropic',native({}),200,True,0,'refusal','missing'),
+        ('anthropic',native(dict(stop_details=None)),200,True,0,'refusal','null'),
+        ('anthropic',native(dict(stop_details={})),200,True,0,'refusal','empty'),
+        ('chat',ok,200,True,0,'complete',None),
+        ('chat',packet(dict(choices=[dict(delta={},finish_reason='length')]))+done,200,True,0,'length_empty',None),
+        ('chat',part+b'data: {"ch',200,True,200,'disconnect',None),
+        ('chat',part,200,True,0,'missing_done',None),
+        ('chat',packet(dict(choices=[dict(delta=dict(refusal='denied'),finish_reason='stop')]))+done,200,True,0,'refusal','provided'),
+        ('responses',packet(dict(type='response.refusal.delta',delta='denied'))+packet(dict(type='response.completed',
+            response=dict(status='completed',output=[]))),200,True,0,'refusal','provided'),
+        ('chat',json.dumps(dict(error=dict(type='refusal',message='denied'))).encode(),403,False,0,'refusal','provided'),
+        ('anthropic',json.dumps(dict(type='message',stop_reason='refusal',stop_details='denied')).encode(),200,False,0,'refusal','provided'),
+        ('chat',b': '+b'a'*65525+b'\n\n'+ok,200,True,0,'complete',None)]
+    with (run/'results.jsonl').open('w') as journal:
+        for i,(api,raw,status,stream,missing,want,detail) in enumerate(cases,1):
+            r=capture(i,api,raw,status,stream,missing)
+            require(r['verdict']==want and r.get('detail_state')==detail,(i,r.get('verdict'),r.get('detail_state')))
+            require(r['rid']=='demo' and r['response_sha']==transport.sha(raw) and r['bytes']==len(raw),'response identity')
+            require(r['raw_complete']==(want not in ('disconnect','missing_done')),'completion flag')
+            path=run/r['raw_file']
+            require(path.read_bytes()==raw and not path.stat().st_mode&0o077,'exact private bytes')
+            if i==1:
+                require(r['detail_type']=='safety' and r['detail_category']=='demo' and r['detail_explanation']=='not allowed','details')
+                require(r['ct']==12 and r['visible_text']=='Anal' and 'private fragment' not in str(r),'no hidden text in journal')
+                require(decide(r)['category']=='refusal' and report.summary([r|dict(task=four.TASK,target='0')])['scorable']==0,'unscored')
+            print(json.dumps(r),file=journal)
+    replays=recording.replay(run)
+    require(all(r['match'] for r in replays) and not replays[6]['complete'],'partial replay stays partial')
+    require('private fragment' not in str(replays),'private replay')
+    with patch.object(sys,'argv',['audit','replay','--from-run',str(run)]),redirect_stdout(StringIO()) as log:
+        require(audit.main()==0 and json.loads(log.getvalue())['attempted']==0,'offline replay CLI')
+    (run/'response-0001.bin').write_bytes(b'corrupt')
+    require(recording.replay(run)[0]['state']=='damaged','digest mismatch')
+    leak=capture(50,'chat',json.dumps(dict(error=dict(message=secret))).encode(),401,False)
+    require(leak['archive']=='blocked_sensitive' and secret not in str(leak) and not (run/'response-0050.bin').exists(),'echoed credential')
+    old=report.derive(dict(native_finish='refusal',verdict='abnormal_finish',id='mock',status=200,grade='wrong'))
+    require(old['detail_state']=='legacy_unknown' and 'grade' not in old,'legacy refusal')
+
+
 def test_adaptive(tmp):
     from adaptive import guidance
     url='https://example.invalid/v1/chat/completions'
@@ -1178,6 +1240,7 @@ def run():
         tmp=Path(tmp)
         test_recency(tmp)
         test_adaptive(tmp)
+        if os.name=="posix":test_recordings(tmp)
         test_progression(tmp)
         test_facts(tmp)
         test_runner(tmp)

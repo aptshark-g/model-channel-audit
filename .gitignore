@@ -22,6 +22,7 @@
 !/scripts/release.py
 !/scripts/report.py
 !/scripts/transport.py
+!/scripts/recording.py
 !/scripts/verify.py
 !/scripts/diagnosis.py
 !/scripts/connect.py

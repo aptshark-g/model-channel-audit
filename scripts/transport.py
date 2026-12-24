@@ -62,11 +62,55 @@ class Capture:
         self.r=dict(api=api,done=False if stream else None,frames=0,data_frames=0,heartbeats=0,
                     reason_frames=0,invalid=0,usage=False,usage_frames=0,first=None,last=None,
                     first_reason=None,terminal_at=None,terminal_count=0)
+        self.buffer=bytearray()
         self.parts=[]
         self.times=[]
         self.pending=[]
         self.visible_chars=0
         self.first_size=0
+
+    def consume(self,t,piece):
+        self.buffer.extend(piece)
+        self.last_read=t
+        if not self.stream:return
+        start=0
+        while (end:=self.buffer.find(b'\n',start))>=0:
+            self.feed(t,bytes(self.buffer[start:end+1]))
+            start=end+1
+        if start:del self.buffer[:start]
+
+    def refusal(self,obj):
+        if not isinstance(obj,dict):return
+        r=self.r
+        kind=obj.get('type')
+        flag=(obj.get('stop_reason')=='refusal' or obj.get('finish_reason')=='refusal'
+              or obj.get('code')=='refusal' or kind in ('refusal','response.refusal.delta','response.refusal.done'))
+        if flag or obj.get('refusal'):r['refused']=True
+        if not flag and not obj.get('refusal') and 'stop_details' not in obj:return
+        if 'stop_details' in obj:
+            details=obj['stop_details']
+        elif obj.get('refusal'):
+            details=obj['refusal']
+            if self.stream and self.api=='chat' and isinstance(details,str):
+                details=r.get('detail_explanation','')+details
+        elif kind=='response.refusal.delta':
+            details=r.get('detail_explanation','')+str(obj.get('delta') or '')
+        elif kind=='refusal' or obj.get('code')=='refusal':
+            details=obj
+        else:
+            r.setdefault('detail_state','missing')
+            return
+        if details is None:
+            r.setdefault('detail_state','null')
+            return
+        if isinstance(details,str):details={'explanation':details}
+        r['detail_state']='empty'
+        if isinstance(details,dict):
+            for key in ('type','category','explanation'):
+                value=details.get(key) or (details.get('message') if key=='explanation' else None)
+                if isinstance(value,str) and value.strip():
+                    r['detail_'+key]=redact(value)[:600]
+                    r['detail_state']='provided'
 
     def feed(self, t, line):
         r=self.r
@@ -152,6 +196,7 @@ class Capture:
         if self.stream and self.r['first_reason'] is None:self.r['first_reason']=t
 
     def fail(self,err):
+        self.refusal(err)
         r=self.r
         r['error']=str(err.get('message') or 'API error') if isinstance(err,dict) else str(err)
         if isinstance(err,dict):
@@ -177,6 +222,7 @@ class Capture:
             delta=obj
         elif kind in ('content_block_start','content_block_delta'):
             block=o['delta'] if kind=='content_block_delta' else o['content_block']
+            self.refusal(block)
             if block.get('type') in ('text','text_delta'):self.text(t,block.get('text'))
             elif block.get('type') in ('thinking','thinking_delta') and block.get('thinking'):self.reason(t)
             return
@@ -188,10 +234,11 @@ class Capture:
             return
         elif kind=='content_block_stop':return
         else:raise ValueError()
+        self.refusal(delta)
         stop=delta.get('stop_reason')
         if stop:
             r['native_finish']=str(stop)
-            r['finish']={'end_turn':'stop','stop_sequence':'stop','max_tokens':'length'}.get(stop,'abnormal')
+            r['finish']={'end_turn':'stop','stop_sequence':'stop','max_tokens':'length'}.get(stop,'refusal' if stop=='refusal' else 'abnormal')
 
     def responses_event(self,t,o):
         r=self.r
@@ -217,6 +264,10 @@ class Capture:
         if obj.get('error') or obj.get('status')=='failed':
             self.fail(obj.get('error') or 'response.failed')
             return
+        self.refusal(obj)
+        for part in obj.get('output') or []:
+            if part.get('type')=='message':
+                for item in part.get('content') or []:self.refusal(item)
         text=''.join(visible(v) for v in obj.get('output',[]) if v.get('type')=='message')
         if not self.stream:self.text(t,text)
         elif text and text!=''.join(self.parts):r['protocol_error']=True
@@ -244,6 +295,7 @@ class Capture:
             r['data_frames']+=1
             for k,field in [('returned','model'),('response_id','id')]:
                 if isinstance(o.get(field),str):r[k]=o[field]
+            self.refusal(o)
             if o.get('error') or o.get('type')=='error':
                 self.fail(o.get('error') or o)
                 return
@@ -253,6 +305,10 @@ class Capture:
             self.usage(o.get('usage'))
             c=(o.get('choices') or [{}])[0]
             delta=c.get('delta') or c.get('message') or {}
+            self.refusal(c)
+            self.refusal(delta)
+            if isinstance(delta.get('content'),list):
+                for block in delta['content']:self.refusal(block)
             if delta.get('reasoning_content') or delta.get('reasoning'):self.reason(t)
             if c.get('finish_reason'):r['finish']=str(c['finish_reason'])
             self.text(t,visible(delta))
@@ -260,6 +316,9 @@ class Capture:
             r['invalid']+=1
 
     def finish(self):
+        if self.buffer:
+            self.feed(self.last_read,bytes(self.buffer))
+            self.buffer.clear()
         self.flush()
         r=self.r
         text=''.join(self.parts)
@@ -280,6 +339,9 @@ def usage_state(r):
 
 def classify(r):
     st=r.get('status')
+    if r.get('refused') and not r.get('failure') and not (r.get('invalid') or r.get('protocol_error')) and (st!=200 or r.get('error') or r.get('mode')!='SSE' or r.get('done')):
+        return 'refusal'
+    if r.get('failure')=='cancelled':return 'cancelled'
     if st and st!=200:return 'http_'+str(st)
     if r.get('failure'):return r['failure']
     if r.get('error'):return 'inband_error'
@@ -337,7 +399,7 @@ def connect_before_send(conn,metrics,retry_tls):
         conn.connect()
 
 
-def request(endpoint, body, token, timeout, retry_tls=False):
+def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
     url=urlsplit(endpoint)
     if url.scheme!='https' or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError('必须是完整 HTTPS 模型接口地址，不接受查询参数或用户信息')
@@ -354,7 +416,8 @@ def request(endpoint, body, token, timeout, retry_tls=False):
     conn.started=start
     conn.deadline=start+timeout
     def elapsed():return round(time.monotonic()-start,4)
-    raw=hashlib.sha256()
+    raw=bytearray()
+    r.update(parsed_bytes=0,archive='disabled' if recording is None else 'no_response')
     try:
         connect_before_send(conn,r,retry_tls)
         sock=conn.sock
@@ -379,35 +442,42 @@ def request(endpoint, body, token, timeout, retry_tls=False):
         cap.stream=stream
         if stream!=sse and r['status']==200:r['protocol_error']=True
         limit=8*1024*1024 if response.status==200 else 65536
-        buf=bytearray()
+        r['response_stream']=stream
         while not response.isclosed():
             left=timeout-elapsed()
             if left<=0:raise TimeoutError()
             sock.settimeout(max(.01,left))
-            piece=response.read1(65536)
+            try:piece=response.read1(65536)
+            except http.client.IncompleteRead as error:
+                piece=error.partial
+                r['failure']='disconnect'
             if not piece:break
             t=elapsed()
             r.setdefault('first_body',t)
             r['bytes']+=len(piece)
-            raw.update(piece)
+            raw.extend(piece)
             if r['bytes']>limit:
                 r['failure']='body_limit'
                 break
-            buf.extend(piece)
-            if stream:
-                while b'\n' in buf:
-                    end=buf.index(b'\n')+1
-                    cap.feed(t,bytes(buf[:end]))
-                    del buf[:end]
-        if buf:cap.feed(elapsed(),bytes(buf))
+            cap.consume(t,piece)
+            r['parsed_bytes']=len(raw)
+            if r.get('failure'):break
         if response.length and not r.get('failure'):r['failure']='disconnect'
+    except KeyboardInterrupt:
+        r['failure']='cancelled'
     except (OSError,http.client.HTTPException) as ex:
         code='timeout' if isinstance(ex,TimeoutError) else 'tls' if isinstance(ex,ssl.SSLError) else 'dns' if isinstance(ex,socket.gaierror) else 'disconnect'
         r.update(failure=code,error=type(ex).__name__,error_phase=conn.phase)
     finally:conn.close()
-    r.update(sec=elapsed(),response_sha=raw.hexdigest())
+    r.update(sec=elapsed(),response_sha=hashlib.sha256(raw).hexdigest())
     cap.finish()
     r['verdict']=classify(r)
+    if 'response_stream' in r:
+        complete=not r.get('failure') and (not stream or bool(r['done']))
+        r.update(raw_complete=complete,truncated_at=None if complete else len(raw))
+        if recording is not None:
+            from recording import persist
+            persist(recording,raw,token,r)
     clean={k:redact(v,token) if isinstance(v,str) else v for k,v in r.items()}
     for k,size in [('error',600),('error_type',96),('error_code',96),('rid',160),('response_id',150),('returned',150),('finish',80),('native_finish',80)]:
         if k in clean:clean[k]=clean[k][:size]

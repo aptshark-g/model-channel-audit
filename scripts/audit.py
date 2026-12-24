@@ -319,7 +319,13 @@ def budget_lines(jobs):
                f"共同覆盖 {m['joint_covered']}/{n}。{m['budget_warning']}")
 
 
+def response_policy(a,info):
+    info['save_responses']=not getattr(a,'no_raw',False)
+    return checkpoint.digest(info)
+
+
 def explain(jobs,info,digest):
+    print('响应原文仅本机私有保存，可能包含推理和敏感内容。' if info.get('save_responses',True) else '关闭原文保存，无法逐字重放。')
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
@@ -656,10 +662,12 @@ def interactive(a,context_key=None):
         if not set(model_ids(a.model))<=set(models):return early_stop('model_not_listed','所选型号不在目录中，已停止。',6)
     if secret in a.model or secret in a.endpoint:raise CredentialError('凭证与目标信息重叠。')
     jobs,info,digest=suite_plan(a)
+    digest=response_policy(a,info)
     explain(jobs,info,digest)
     label=(f"目标 {a.endpoint}\n型号 {a.model}\n执行 "+', '.join(dict.fromkeys(m['stage'] for m,_ in jobs))+
            f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
            "\n服务方可能收费。确认运行？")
+    label+='\n响应原文仅本机私有保存，可能含敏感内容。' if info['save_responses'] else '\n原文保存已关闭。'
     if not window:label+="终端请键入 yes。"
     if info.get('profiles'):
         label+='\n短题阶段有完整交付后继续同型号公开题，缺额不补。\n'+'\n'.join(profile_line(m,p) for m,p in info['profiles'].items())
@@ -727,6 +735,7 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                     signal.signal(signal.SIGALRM,deadline)
                     signal.alarm(a.timeout)
                 options={'retry_tls':True} if meta.get('retry_tls') else {}
+                if info.get('save_responses',True):options['recording']=out/f'response-{i+1:04d}.bin'
                 data=request(a.endpoint,body,secret,a.timeout,**options)
             except (KeyboardInterrupt,TimeoutError) as err:
                 data=dict(endpoint=a.endpoint,model=a.model,sec=round(time.monotonic()-before,4),verdict='cancelled'if isinstance(err,KeyboardInterrupt)else 'timeout')
@@ -799,6 +808,8 @@ def main():
     p=SafeParser(description='模型渠道质量审查，默认离线')
     sub=p.add_subparsers(dest='cmd',required=True)
     doctor.register(sub)
+    replay=sub.add_parser('replay',help='仅本机复核原文完整性和解析一致性')
+    replay.add_argument('--from-run',type=Path,required=True)
     inv=sub.add_parser('inventory')
     inv.add_argument('--out',required=True)
     c=sub.add_parser('find');c.add_argument('word',nargs='?',default='');c.add_argument('--limit',type=int,default=50)
@@ -851,6 +862,7 @@ def main():
     for name in ('start','plan','live','inventory'):
         cmd=sub.choices[name]
         if name!='inventory':
+            cmd.add_argument('--no-raw',action='store_true',help='禁用本机私有响应原文，无法重放')
             cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
             cmd.add_argument('--extra-svg',action='store_true')
         if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
@@ -874,6 +886,13 @@ def main():
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
+    if a.cmd=='replay':
+        from recording import replay
+        try:records=replay(a.from_run.expanduser())
+        except (KeyError,ValueError,OSError,TypeError,AttributeError):
+            raise ValueError('原文、回执或权限异常，无法重放。') from None
+        print(json.dumps(dict(records=records,attempted=0),ensure_ascii=False))
+        return 0 if all(r['match'] for r in records) else 3
     if a.cmd in ('plan','live'):
         if a.stage=='followup':
             if (a.bank or a.ids or a.check_model or a.repeat!=1 or a.caps or a.efforts or a.timeline or a.retry_tls
@@ -968,6 +987,7 @@ def main():
         print(out/'report.html',len(rows),'笔')
     else:
         jobs,info,digest=suite_plan(a) if a.stage=='suite' else plan(a)
+        digest=response_policy(a,info)
         if a.cmd=='live':return live(a,jobs,info,digest,context_key)
         explain(jobs,info,digest)
 if __name__=='__main__':

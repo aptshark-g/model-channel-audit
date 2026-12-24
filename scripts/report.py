@@ -30,7 +30,12 @@ def scoring(rows):
 
 def derive(x):
     r=x.copy()
+    if r.get('native_finish')=='refusal' and r.get('verdict') in ('abnormal_finish','empty'):
+        r.update(verdict='refusal',detail_state='legacy_unknown')
+    if r.get('verdict')=='refusal':r.pop('grade',None)
     notes=evidence.annotate(r)
+    if r.get('archive') in ('blocked_sensitive','write_failed','unsupported_permissions'):
+        notes.append('未保存原文，核查敏感字段或本地权限，不重发')
     finding=diagnose(r)
     if x.get('action') in ('paired_control','stop') and x.get('category')==finding['category']:
         finding.update(action=x['action'])
@@ -121,6 +126,7 @@ def summary(rr):
            disconnected=v['disconnect']+v['tls'],usage_missing=sum(r.get('usage')is False and r.get('usage_state','missing')=='missing' for r in ok),
            usage_unknown=sum(r.get('usage')is None for r in ok),outcomes=json.dumps(v,ensure_ascii=False),http_codes=json.dumps(dict(codes)))
     a.update(scoring(rr))
+    a['refusals']=v['refusal']
     a.update(objective=len(objective),objective_delivered=len(delivered),objective_hits=hits,
              delivered_accuracy_pct=round(100*hits/len(delivered),2) if delivered else None,
              e2e_pct=round(100*hits/len(objective),2) if objective else None,
@@ -264,6 +270,8 @@ def write(out,rows,title):
                    baseline_rate='对照命中率',rate_gap='命中率差',difficulty_proxy='难度代理',visual_score='像素检查分',png='预览图')
     csvfile(out/'逐笔明细.csv',[{label:r.get(k) for k,label in metrics.items()} for r in rows])
     decisions=[r for r in rows if r['category']!='delivered' or r['flags']]
+    csvfile(out/'responses.csv',rows,('id rid api mode status verdict native_finish finish refused detail_state '
+        'detail_type detail_category detail_explanation pt ct archive raw_file bytes response_sha raw_complete truncated_at').split())
     csvfile(out/'diagnostics.csv',decisions,'id at endpoint model status error_code flags category cause action next_step retry_after_s rid body_request_ids route_group'.split())
     pairs=list(compare(rows))
     timecols='id at endpoint model stage task mode status verdict sec first headers first_data max_gap chars_per_s pt ct rt grade answer target public_answer rid url'.split()

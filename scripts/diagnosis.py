@@ -40,6 +40,9 @@ def diagnose(row):
 
     if state == 'cancelled':
         return result('cancelled','人工中止','保留已收证据，不计入模型错误。')
+    if state=='refusal' or row.get('native_finish')=='refusal' and state=='abnormal_finish':
+        reason='模型拒答，已返回详情' if row.get('detail_state')=='provided' else '模型拒答，无可核实的原因详情'
+        return result('refusal',reason,'单列拒答与报告用量，核对原始结束字段。不得从残留正文猜测原因。','stop' if status!=200 else 'continue_item')
     if state == 'complete':
         if row.get('grade') == 'wrong':
             return result('answer_mismatch','已交付，答案不符','按原题和评分规则核对实答。','continue')
