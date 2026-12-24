@@ -1,6 +1,6 @@
 interface:
   display_name: "模型渠道质量审查"
   short_description: "分阶段核查模型可用性、速度、公开题差异和长会话表现，整理可复验证据"
-  default_prompt: "使用 $model-channel-audit 先运行 doctor，自动选择接入方式，预览 suite 总预算。批准后从连通和测速继续做同型号 Kaggle 区分题、独立验证及 SVG，核对近期与前期同题差异，列出日期缺口和未验证项。"
+  default_prompt: "使用 $model-channel-audit 按目标和预算预览合适的测试。常规审查获准后从连通继续到同型号公开题和独立验证，结合可核验的近期结果说明差异与局限。"
 policy:
   allow_implicit_invocation: true

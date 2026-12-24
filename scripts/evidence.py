@@ -157,6 +157,8 @@ def progression(rows,profiles):
         item['recent_screen_n']=len(dated)
         item['recent_below_80']=sum(r['recent_rate']<.8 for r in dated)
         item['recent_status']='有近期同题依据' if dated else '近期同题不足，不能判断当前公开表现' if profile.get('timeline_sha') else '缺少对局日期，仅历史快照'
+        item['public_cap']=profile.get('public_cap')
+        item['min_gap_pp']=profile.get('min_gap_pp')
         item['screen_planned']=profile['screen']
         item['holdout_planned']=profile['holdout']
         item['screen_missing']=profile['screen_target']-profile['screen']
@@ -180,7 +182,8 @@ def progression(rows,profiles):
         elif item['screen_rated']<profile['screen_target']:
             result='可评分区分题不足，仅报告已测样本'
         else:result='已测区分题均命中，仅适用于这些样本'
-        if not item['holdout_rated']:result+='。缺独立验证'
+        if not profile['holdout_target']:result+='。本计划未含独立验证'
+        elif not item['holdout_rated']:result+='。缺独立验证'
         elif item['holdout_hits']<item['holdout_rated']:result+='。留出题有错答'
         elif item['holdout_rated']<profile['holdout_target']:result+='。留出验证不完整'
         if item['budget_limited']:result+='。部分区分题预算覆盖偏低'

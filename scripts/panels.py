@@ -192,10 +192,14 @@ def plan(a):
           directions=directions,low_cost=low,fit_budget=a.fit_budget,baseline=a.baseline,holdout=a.panel!=PANELS[0])
 
 
-def capability_plan(model,limit,timeout,windows=None):
+def capability_plan(model,limit,timeout,windows=None,*,public_cap=8192,holdouts=None,min_gap_pp=20):
     """Screen for replicated same-input gaps, then verify on untouched games."""
     if not 1<=limit<=50:raise ValueError('每型号公开题总数限 1–50。')
-    target=limit-2 if limit>=4 else limit
+    if not 1<=public_cap<=131072:raise ValueError('公开题输出上限应为 1–131072。')
+    if not 0<=min_gap_pp<=100:raise ValueError('对照平均差距应为 0–100 个百分点。')
+    if holdouts is None:holdouts=2 if limit>=4 else 0
+    if not 0<=holdouts<limit:raise ValueError('留出题数须小于公开题总数，单测留出题请用 --panel。')
+    target=limit-holdouts
     candidates=[]
     weak_budget=0
     for h,peer in pick('contrast-four',[model]):
@@ -211,8 +215,8 @@ def capability_plan(model,limit,timeout,windows=None):
         if len(controls)<3:continue
         mean=sum(controls.values())/len(controls)
         gap=stats[name]-mean
-        if gap<.20-1e-10:continue
-        coverage=sum(row[2]<=8192 and row[3]<=timeout for row in rows)/len(rows)
+        if gap*100<min_gap_pp-1e-8:continue
+        coverage=sum(row[2]<=public_cap and row[3]<=timeout for row in rows)/len(rows)
         if not coverage:
             weak_budget+=1
             continue
@@ -224,16 +228,16 @@ def capability_plan(model,limit,timeout,windows=None):
         candidates.append((priority,h,peer,evidence))
     chosen=[(h,peer,info) for _,h,peer,info in sorted(candidates)[:target]]
     screen=len(chosen)
-    holdouts=[pick(panel,[model]) for panel in PANELS[1:]]
+    validation_pools=[pick(panel,[model]) for panel in PANELS[1:]]
     # Fixed hash order within each holdout, alternated without consulting answers.
-    for i in range(max(map(len,holdouts))):
-        for pool in holdouts:
-            if i<len(pool) and len(chosen)<screen+limit-target:
+    for i in range(max(map(len,validation_pools))):
+        for pool in validation_pools:
+            if i<len(pool) and len(chosen)<screen+holdouts:
                 chosen.append((*pool[i],{}))
     lib={}
     desc={}
     for h,peer,extra in chosen:
-        k,v=metadata(h,model,peer,8192,timeout,'selected_by_outcome')
+        k,v=metadata(h,model,peer,public_cap,timeout,'selected_by_outcome')
         if extra and v.get('ref_hits') and v['public_answer'] not in {str(n) for n in v['gold_columns']}:
             v['reference_scope']='以同题全部有效对局计算命中率，首条公开原答未命中'
         v.update(extra,capability_phase='screen' if peer else 'holdout')
@@ -241,7 +245,7 @@ def capability_plan(model,limit,timeout,windows=None):
         lib[k]=v|dict(_messages=one(load()[h]['question']))
         desc[k]=v
     stats=dict(anchor=model,requested=limit,selected=len(lib),shortfall=limit-len(lib),
-               screen_target=target,screen=screen,available=len(candidates),
+               screen_target=target,screen=screen,available=len(candidates),public_cap=public_cap,min_gap_pp=min_gap_pp,
                excluded_no_budget=weak_budget,holdout=len(lib)-screen,
                holdout_target=limit-target,panels=dict(Counter(v['panel'] for v in desc.values())))
     stats['recent_covered']=sum(v.get('recent_n',0)>=3 for v in desc.values())

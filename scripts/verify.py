@@ -941,6 +941,29 @@ def test_progression(tmp):
         repeat=1,mode='auto',effort='auto',cap=None,interval=0,timeout=210,no_usage=False,
         out=tmp/'step-test',check_model=False)
     jobs,info,digest=audit.suite_plan(a)
+    tuned=Namespace(**vars(a))
+    tuned.stages=audit.DEFAULT_STAGES
+    tuned.sample=4
+    tuned.holdouts=1
+    tuned.min_gap_pp=15
+    tuned.public_cap=16384
+    planned,policy,custom=audit.suite_plan(tuned)
+    counts=policy['profiles'][known]
+    require(counts['screen']==3 and counts['holdout']==1 and counts['min_gap_pp']==15,'custom allocation')
+    require(policy['output_cap']==6*1024+4*16384+4*16384,'budget frozen across stages')
+    for m,b in planned:
+        cap=1024 if m['stage'] in ('quick','speed') else 16384
+        require(m['cap']==b['max_tokens']==cap,'per-stage wire cap')
+        if m['stage']=='public':
+            require(m['peer_gap']>=.15 if m['capability_phase']=='screen' else m['stratum']=='holdout','profile applied')
+    tuned.public_cap=32768
+    changed,_,signature=audit.suite_plan(tuned)
+    require(signature!=custom and all(b['max_tokens']==(32768 if m['stage']=='public' else 16384 if m['stage']=='svg' else 1024)
+           for m,b in changed),'only public allowance changes')
+    tuned.holdouts=4
+    try:audit.suite_plan(tuned)
+    except ValueError:pass
+    else:raise AssertionError('allocation exceeds budget')
     require(len(jobs)==7 and jobs[2][0]['capability_phase']=='screen','short to screening')
     replies=[]
     for meta,_ in jobs:

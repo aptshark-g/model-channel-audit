@@ -280,7 +280,7 @@ def write(out,rows,title):
         data=json.loads((out/'catalogue.json').read_text())
         catalogue='<details><summary>目录查询 '+html.escape(data['at'])+'</summary>'+html.escape(' · '.join(data['models']))+'</details>'
     assessment_table=table(assessment,dict(model='型号',quick_result='连通短题',speed_result='测速短题',
-        screen_planned='区分题计划',screen_missing='区分题缺额',screen_delivered='区分题交付',screen_rated='可评分',screen_hits='命中',
+        public_cap='公开题上限',min_gap_pp='最低差距百分点',screen_planned='区分题计划',screen_missing='区分题缺额',screen_delivered='区分题交付',screen_rated='可评分',screen_hits='命中',
         **{'verify-four_rated':'留出棋局判分','verify-four_hits':'棋局命中','verify-art_rated':'首猜判分','verify-art_hits':'首猜命中'},
         recent_status='日期证据',recent_screen_n='有近期依据的区分题',finding='样本结论')) if assessment else '本批未执行默认分阶段审查，短题连通不能验证模型能力。'
     recent_table=table(dated,dict(id='题号',model='型号',ref_rate='冻结命中率',as_of='截至日 UTC',window_days='天数',

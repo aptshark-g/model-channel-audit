@@ -438,6 +438,7 @@ DEFAULT_STAGES='quick,speed,public,svg'
 def profile_line(model,profile):
     result=(f"{model} 区分题 {profile['screen']}/{profile['screen_target']}，"
             f"独立留出 {profile['holdout']}/{profile['holdout_target']}，缺 {profile['shortfall']} 题")
+    result+=f"。公开题输出上限 {profile['public_cap']}，平均差距门槛 {profile['min_gap_pp']} 个百分点"
     if profile.get('timeline_sha'):
         result+=f"。近期同题至少三局的题数 {profile['recent_covered']}，截至 {profile['as_of']}，窗口 {profile['window_days']} 天"
     else:result+='。无对局日期，仅历史快照'
@@ -501,7 +502,8 @@ def single_suite(a):
     sampling=None
     profile=None
     if progressive(a):
-        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout,getattr(a,'windows',None))
+        settings={k:getattr(a,k) for k in ('public_cap','holdouts','min_gap_pp') if getattr(a,k,None) is not None}
+        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout,getattr(a,'windows',None),**settings)
         profile=capability[3]
     for stage in stages:
         if profile and stage=='public' and not profile['selected']:
@@ -514,7 +516,9 @@ def single_suite(a):
         opts=argparse.Namespace(**vars(a))
         opts.stage=stage
         opts.ids=None
-        if stage=='public' and profile:opts.capability=capability
+        if stage=='public' and profile:
+            opts.capability=capability
+            opts.cap=profile['public_cap']
         if stage=='speed':opts.repeat=getattr(a,'speed_repeat',1)
         batch,part,_=plan(opts)
         if stage=="public":sampling=part.get("sampling")
@@ -831,6 +835,9 @@ def main():
             cmd.add_argument('--extra-svg',action='store_true')
         if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
         if name!='inventory':
+            cmd.add_argument('--public-cap',type=int,help='分阶段审查的单笔公开题输出上限，不改变短题和 SVG')
+            cmd.add_argument('--holdouts',type=int,help='在 --sample 公开题总数内指定留出题数')
+            cmd.add_argument('--min-gap-pp',type=int,help='目标高于对照平均命中率的最低百分点差，默认 20')
             cmd.add_argument('--timeline',type=Path,help='由 recency.py 生成的公开对局日期索引')
             cmd.add_argument('--as-of',help='核对截至日，UTC YYYY-MM-DD')
             cmd.add_argument('--window-days',type=int,help='相邻窗口各自的长度，默认 30 天')
@@ -887,6 +894,9 @@ def main():
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.PANELS else DEFAULT_STAGES
+        if any(v is not None for v in (a.public_cap,a.holdouts,a.min_gap_pp)):
+            if a.stage!='suite' or not progressive(a):
+                raise ValueError('分阶段参数要求 suite 含 quick 后接 public，且不另选面板或对照。')
         if a.timeline is not None or a.as_of is not None or a.window_days is not None:
             if not a.timeline or not a.as_of:raise ValueError('日期核对必须同时指定 --timeline 和 --as-of。')
             if not (a.panel in panels.PANELS or a.stage=='suite' and progressive(a)):

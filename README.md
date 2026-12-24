@@ -57,6 +57,8 @@ python3 -B "$S/scripts/audit.py" start --connection
 
 ## 选择阶段
 
+组合中的公开题上限、区分度和留出题数量均可[按目标调整](references/validation.md#调整公开题预算与样本)。先看历史覆盖和预览预算，再决定是否实测。短题、区分题、独立验证和绘图可分别报告。
+
 | 要回答的问题 | 入口 |
 | --- | --- |
 | 默认分阶段，从连通继续测公开能力 | [suite](references/validation.md#默认能力审查) |
