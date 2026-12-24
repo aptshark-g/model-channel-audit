@@ -6,6 +6,12 @@
 
 已有结果可离线检查计量终态、输出倍率、首包至正文等待、公开输出 P50/P90 与重复错答。新增[双向型号区分与低成本选题](references/validation.md#双向型号区分和低成本选题)、[FACTS 公开样本导入](references/sources.md#facts-parametric-金标核对)及[单变量复验](references/stages.md#控制变量复验)。默认不自动追加模型请求。
 
+## 结果难以区分时
+
+> 按已授权的总预算测这个型号。若结果仍能由多个型号解释，请主动找近期公开逐题答卷，挑最能区分的任务和反例验证。找不到可靠证据就说明缺口。
+
+Agent 依据 discovery.csv 和实际答卷[主动找题与续测](references/discovery.md)。宿主负责公开检索，执行器离线核对候选、去重、冻结计划，按累计请求数、输出上限和输入字节限制下一轮。金额预算还需核实费率。followup.csv 将探索与独立验证分开，不能用来认证后端身份。
+
 ## 安装和离线自检
 
 需要 Python 3.10 或更高版本。按需读取 Kaggle 公开数据时需要 curl。首次安装到 Codex 的个人技能目录后，开启新会话并使用 `$model-channel-audit`。

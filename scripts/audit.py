@@ -6,6 +6,7 @@ import selection
 import panels
 import recency
 import checkpoint
+import adaptive
 import four
 import difflib
 import getpass
@@ -29,7 +30,7 @@ from report import ROOT,write,csvfile,scoring
 from diagnosis import decide
 from transport import request,sha,redact,api_for,wire_body,ROUTES
 
-STAGES=('facts','quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck')
+STAGES=('facts','quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck','followup')
 from prepare import validated,bundled,model_match
 from functools import lru_cache
 BANK=None
@@ -125,6 +126,7 @@ def experiment_plan(a):
 
 
 def plan(a):
+    if a.stage=='followup':return adaptive.plan(a)
     if getattr(a,'caps',None) is not None or getattr(a,'efforts',None) is not None:
         return experiment_plan(a)
     lib=local() if a.stage in ('quick','speed','svg') else selected_catalog(a)
@@ -243,7 +245,9 @@ def grade(r,body):
     task=r.get('task')
     target=r.get('target','')
     r['answer']=text[:160]
-    if task in ('计算','倒序','固定抄写'):
+    if task=='Public exact':
+        r['grade']='correct' if text in r['accepted'] else 'wrong'
+    elif task in ('计算','倒序','固定抄写'):
         r['grade']='correct' if text==target else 'wrong'
     elif task=='FACTS Parametric':
         if target and ' '.join(text.casefold().split())==' '.join(target.casefold().split()):
@@ -319,6 +323,13 @@ def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+    if info.get('followup'):
+        f=info['followup']
+        print(f['advice']['advice'],'入选',f['selected'],'/ 期望',f['requested'])
+        print('累计已占用',f['used_before'],'预计累计',f['used_after'],'授权上限',f['limits'])
+        for m,_ in jobs:
+            print(m['id'],m['domain'],m['direction'],m['source_latest'],'目标',m['ref_hits'],'/',m['ref_n'],
+                  '对照',m['baseline_model'],m['baseline_hits'],'/',m['baseline_n'])
     if any(v.get('public_step_s') for v,_ in jobs):
         print('四子棋 v19 单步诊断。公开单步 3600 秒、整局 108000 秒，均非客户端超时。公开输出上限、推理预算、温度与传输方式未知。')
         for line in budget_lines(jobs):print(line)
@@ -680,6 +691,7 @@ def execute(a,jobs,info,secret):
             checkpoint.save(out/'plan.json',info)
             checkpoint.mark(out,batch,0)
             rows=[]
+        if info.get('followup'):adaptive.reserve(a,info,out)
         if getattr(a,'catalog_result',None):
             names=[name for name in a.catalog_result if valid_model(name) and secret not in name]
             path=out/'catalogue.json'
@@ -773,6 +785,9 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
             decision.update(scoring(rows))
             public=[r for r in rows if r.get('task') in (four.TASK,'Word Art')]
             if public:decision['public_scoring']=scoring(public)
+        if not code:
+            decision['discovery']=[dict(model=model,**adaptive.guidance([r for r in rows if r['model']==model]))
+                                   for model in sorted({r['model'] for r in rows})]
         checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
@@ -805,6 +820,11 @@ def main():
         cp=sub.add_parser(name)
         cp.add_argument('stage',choices=STAGES+('suite',));cp.add_argument('--model')
         cp.add_argument('--stages')
+        cp.add_argument('--from-run',type=Path,help='上一轮已完成的本地批次')
+        cp.add_argument('--candidates',type=Path,help='已核对的公开逐题 JSONL')
+        cp.add_argument('--budget-requests',type=int,help='含首轮的累计模型请求上限')
+        cp.add_argument('--budget-output',type=int,help='含首轮的累计输出 token 预留')
+        cp.add_argument('--budget-input-bytes',type=int,help='含首轮的累计请求体字节上限')
         cp.add_argument('--check-model',action='store_true')
         cp.add_argument('--endpoint');cp.add_argument('--ids');cp.add_argument('--repeat',type=int,default=1)
         cp.add_argument('--cap',type=int);cp.add_argument('--effort',choices=['auto','default','low','medium','high'],default='auto')
@@ -854,6 +874,13 @@ def main():
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
     a=p.parse_args()
+    if a.cmd in ('plan','live'):
+        if a.stage=='followup':
+            if (a.bank or a.ids or a.check_model or a.repeat!=1 or a.caps or a.efforts or a.timeline or a.retry_tls
+                    or a.reference or a.evidence or a.panel or a.stratify or a.with_challenge or a.fit_budget or a.single_gold):
+                raise ValueError('追加验证只接受原批次及公开候选，不混用其他题库、实验或重试。')
+        elif any(v is not None for v in (a.from_run,a.candidates,a.budget_requests,a.budget_output,a.budget_input_bytes)):
+            raise ValueError('追加验证参数只适用于 followup。')
     if a.cmd in ('plan','live') and a.stage=='suite' and (a.caps is not None or a.efforts is not None):
         raise ValueError('上限或档位实验请使用单阶段 public 或 recheck。')
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
@@ -897,7 +924,7 @@ def main():
         if any(v is not None for v in (a.public_cap,a.holdouts,a.min_gap_pp)):
             if a.stage!='suite' or not progressive(a):
                 raise ValueError('分阶段参数要求 suite 含 quick 后接 public，且不另选面板或对照。')
-        if a.timeline is not None or a.as_of is not None or a.window_days is not None:
+        if a.stage!='followup' and (a.timeline is not None or a.as_of is not None or a.window_days is not None):
             if not a.timeline or not a.as_of:raise ValueError('日期核对必须同时指定 --timeline 和 --as-of。')
             if not (a.panel in panels.PANELS or a.stage=='suite' and progressive(a)):
                 raise ValueError('日期核对仅支持分阶段 suite 或扩展面板。')

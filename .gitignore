@@ -15,6 +15,8 @@
 !/references/stages.md
 !/scripts/
 !/scripts/audit.py
+!/scripts/adaptive.py
+!/references/discovery.md
 !/scripts/compare.py
 !/scripts/prepare.py
 !/scripts/release.py

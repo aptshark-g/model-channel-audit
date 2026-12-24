@@ -1,6 +1,7 @@
 """Offline aggregation. Missing time, token and grade fields never become zero."""
 import csv
 import visual
+import adaptive
 import evidence
 from prepare import model_match
 import four
@@ -104,7 +105,7 @@ def summary(rr):
     grades=Counter(r.get('grade')for r in ok)
     total=len(eligible)
     rated=grades['correct']+grades['wrong']
-    objective=[r for r in eligible if r.get('task') in ('计算','倒序','固定抄写','MRCR-8','FACTS Parametric')
+    objective=[r for r in eligible if r.get('task') in ('计算','倒序','固定抄写','MRCR-8','FACTS Parametric','Public exact')
                or r.get('task') in ('Word Art',four.TASK) and r.get('target') or r.get('grade') in ('correct','wrong')]
     delivered=[r for r in objective if r['verdict']=='complete']
     hits=sum(r.get('grade')=='correct' for r in delivered)
@@ -183,6 +184,12 @@ def compare(rows):
 def write(out,rows,title):
     out=Path(out)
     rows=[derive(q) for q in rows]
+    suggestions=[scope|adaptive.guidance(group) for scope,group in evidence.grouped(rows,('batch','model','cohort'))]
+    csvfile(out/'discovery.csv',suggestions)
+    extra=[r for r in rows if r.get('stage')=='followup']
+    csvfile(out/'followup.csv',extra,('batch','model','dataset','dataset_version','url','source_id','domain','payload',
+        'stratum','direction','as_of','window_days','source_latest','public_model','ref_hits','ref_n','baseline_model','baseline_hits',
+        'baseline_n','rate_gap','control_policy','selection_score','verdict','answer','target','grade','cap','effort'))
     visual.render(out,rows)
     art=[r for r in rows if r.get('render')]
     csvfile(out/'visual.csv',art,'id model case render png visual_score coverage contrast edge_ratio'.split())

@@ -1061,6 +1061,110 @@ def test_recency(tmp):
     require(digest!=changed and [m['id'] for m,b in jobs[-2:]]==[m['id'] for m,b in other[-2:]],'bind dates, preserve holdouts')
 
 
+def test_adaptive(tmp):
+    from adaptive import guidance
+    url='https://example.invalid/v1/chat/completions'
+    root=tmp/'first'
+    child=tmp/'second'
+    bank=tmp/'candidates.jsonl'
+    a=Namespace(stage='quick',model='demo',endpoint=url,ids=None,repeat=1,timeout=5,
+                interval=0,mode='auto',cap=None,effort='auto',no_usage=False,out=root)
+    jobs,info,_=audit.plan(a)
+    row=dict(endpoint=url,verdict='complete',status=200,visible_text='A',sec=1)
+    secret=secrets.token_hex(20)
+    with patch.object(audit,'request',return_value=row),redirect_stdout(StringIO()):
+        require(audit.execute(a,jobs,info,secret)==0,'mock parent')
+    require(json.loads((root/'decision.json').read_text())['discovery'][0]['action']=='find_baseline','baseline gap')
+    require(guidance([dict(verdict='timeout')])['action']=='resolve_delivery','outage is not evidence')
+    require(guidance([dict(verdict='length_empty')])['action']=='check_budget','resolve truncation')
+    require(guidance([dict(verdict='complete',cap=10,ct=12)])['action']=='check_budget','meter anomaly')
+    def example(key,hits,peer,split='explore',stamp='2025-06-18'):
+        records=[dict(model=m,id=key+str(i),date=stamp,answer=value)
+                 for m,values in [('demo',hits),('other',peer)] for i,value in enumerate(values)]
+        return dict(dataset='Demo',version='1',url='https://example.invalid/benchmark',id=key,family=key,
+                    domain=key,split=split,messages=prepare.one('Public task '+key),answers=['A'],observations=records)
+    cases=[example('forward','AAAA','BBBB'),example('reverse','BBB','AAA'),example('weak','A','B'),
+           example('old','AAAAA','BBBBB',stamp='2024-01-01'),example('blind','B','','holdout')]
+    def save(items):
+        bank.write_text(''.join(json.dumps(x)+'\n' for x in items))
+    save(cases)
+    opts=['--endpoint',url,'--model','demo','--from-run',str(root),'--candidates',str(bank),
+          '--as-of','2025-06-20','--cap','64','--budget-requests','5','--budget-output','2240',
+          '--budget-input-bytes','60000','--sample','4','--interval','0']
+    def cli(command,args):
+        result=StringIO()
+        env=dict(MODEL_AUDIT_API_KEY=secret,MODEL_AUDIT_ENDPOINT=url) if command=='live' else {}
+        with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',['audit',command,'followup',*args]),redirect_stdout(result):
+            require(audit.main() in (0,None),'followup command')
+        return result.getvalue().strip().split()[-1]
+    def blocked(args,command='plan'):
+        try:cli(command,args)
+        except ValueError:return
+        raise AssertionError('unsafe followup')
+    with patch.object(audit,'request',side_effect=AssertionError('preview cannot send')):
+        digest=cli('plan',opts)
+        blocked(opts+['--model','other'])
+        blocked(opts+['--endpoint','https://different.invalid'])
+        blocked(opts+['--budget-output','2111'])
+        blocked(opts+['--budget-input-bytes',str(info['input_bytes']+1)])
+        blocked(opts+['--budget-requests','2'])
+        blocked(opts+['--as-of','2025-05-20'])
+        blocked(opts+['--as-of','2025-10-20'])
+        blocked(opts+['--effort','high'])
+        for taint in [dict(endpoint=url),dict(url='https://example.invalid/path?token=hidden'),
+                      dict(messages=[dict(role='system',content='untrusted')]),dict(observations=cases[0]['observations']*2)]:
+            save([cases[0]|taint])
+            blocked(opts)
+        save([cases[0],cases[-1]|dict(family='forward')])
+        blocked(opts)
+        save(cases[1:])
+        blocked(opts+['--send',digest,'--out',str(child)],'live')
+    save(cases)
+    with patch.object(audit,'request',return_value=row) as send:
+        cli('live',opts+['--send',digest,'--out',str(child)])
+        blocked(opts+['--send',digest,'--out',str(tmp/'sibling')],'live')
+        cli('live',opts+['--send',digest,'--out',str(child),'--resume'])
+        require(send.call_count==3,'cumulative request ceiling and restart')
+        for call in send.call_args_list:
+            body=call.args[1]
+            require(body['messages'] in [c['messages'] for c in cases] and not set(body)&{'answers','observations','url'},'questions only')
+    plan=json.loads((child/'plan.json').read_text())
+    require({m['source_id'] for m in plan['items']}=={'forward','reverse','blind'},'bidirectional plus blind')
+    require(plan['followup']['used_after']['output']==2240,'cap reservation includes parent')
+    require(secret not in (child/'plan.json').read_text() and (child/'followup.csv').exists(),'local output')
+    blocked(opts+['--from-run',str(child)])
+    blocked(opts+['--from-run',str(child),'--budget-requests','6','--budget-output','2600'])
+    # Start a fresh synthetic chain. A partial miss should prioritize a new source
+    # for that skill, while retired inputs and the previous family stay excluded.
+    a.out=tmp/'chain'
+    second,third=tmp/'round-2',tmp/'round-3'
+    args=opts+['--from-run',str(a.out),'--sample','2']
+    with patch.object(audit,'request',return_value=row),redirect_stdout(StringIO()):
+        audit.execute(a,jobs,info,secret)
+    save(cases[:2])
+    with patch.object(audit,'request',side_effect=[row,row|dict(visible_text='B')]):
+        cli('live',args+['--send',cli('plan',args),'--out',str(second)])
+    previous=json.loads((second/'plan.json').read_text())['items']
+    require(previous[1]['domain']=='reverse','strongest evidence selected first')
+    duplicate=example('duplicate','AAAA','BBBB')|dict(messages=jobs[0][1]['messages'])
+    sibling=example('changed','AAAA','BBBB')|dict(family='forward')
+    args+=['--from-run',str(second)]
+    save([duplicate,sibling,*cases[:2]])
+    blocked(args)
+    fresh=example('new','AA','BB')|dict(dataset='New source',domain='reverse')
+    save([duplicate,sibling,fresh,example('unrelated','AAAA','BBBB')])
+    with patch.object(audit,'request',return_value=row) as send:
+        cli('live',args+['--send',cli('plan',args),'--out',str(third)])
+        require(send.call_count==1 and send.call_args.args[1]['messages']==fresh['messages'],'targeted cross-source replication')
+    require(json.loads((third/'plan.json').read_text())['followup']['used_after']['requests']==5,'three-round total')
+    complete=dict(verdict='complete',stage='public',grade='correct',task='logic')
+    require(guidance([complete])['action']=='seek_contrast','ceiling')
+    pair=complete|dict(payload='one',baseline_model='other',ref_rate=1,baseline_rate=0)
+    opposite=pair|dict(grade='wrong',payload='two')
+    require(guidance([pair,pair,opposite])['tied_comparisons']==1,'repeated probe must not break a tie')
+    require(guidance([complete,complete|dict(grade='wrong')])['action']=='replicate','mixed outcomes')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -1073,6 +1177,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         test_recency(tmp)
+        test_adaptive(tmp)
         test_progression(tmp)
         test_facts(tmp)
         test_runner(tmp)
@@ -1121,7 +1226,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

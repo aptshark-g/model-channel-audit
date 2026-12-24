@@ -1,6 +1,6 @@
 ---
 name: model-channel-audit
-description: Audit model API delivery, latency, token reporting and answer quality against same-model public evidence. Use for 渠道测试、降智争议、近期公开基线、Kaggle 同题复核、SVG、长文本或多轮能力测试. Supports offline review and authorized Chat Completions, Responses and Anthropic Messages probes.
+description: Audit model API delivery, latency, token reporting and answer quality against same-model public evidence. Use for 渠道测试、降智争议、模型真假难辨时自主找题、近期公开基线、Kaggle 同题复核、SVG、长文本或多轮能力测试. Supports offline review and authorized Chat Completions, Responses and Anthropic Messages probes.
 ---
 
 # 模型渠道质量审查
@@ -16,6 +16,12 @@ description: Audit model API delivery, latency, token reporting and answer quali
 3. 用留出题独立复核，分开报告不同题型。按需追加 SVG、长上下文或多轮任务。跨型号同题横评可用 --paired。没有同型号证据时说明缺口，不借用相邻版本推断能力。
 4. 查看 decision.json 与 assessment.csv，给出各阶段交付、可评分和命中数。有差异时列出可复核的公开网址、题号、对照分母和实测条件。无差异时注明样本覆盖范围，避免推断模型身份或整体等效。
 
+## 证据不足时主动找下一组题
+
+做能力或真实性审查时，先读 decision.json、discovery.csv 和明细。如果候选型号难区分、表现触顶或触底、结果冲突、缺少近期同型号样本，按[主动检索与续测](references/discovery.md)自行查找其他公开数据集。使用宿主检索工具，按本轮观察决定换来源、换任务或复核同一能力。不限 Kaggle 或内置题型。搜索只用公开型号和任务名，严禁上传渠道、报告和对话。用户限定离线时仅用本地证据。
+
+优先找能验证和推翻当前假设的逐题记录，核实答题日期、重复次数、可比条件和评分标准。独立留出题提前隔离。在用户授权自适应验证且预算有余时，主动规划并执行下一小批，逐轮重评，无需等用户点名题库。短文本精确判分用 plan followup 核对累计上限，live followup 绑定本轮摘要。固定题单授权不得延伸。交付故障先排障。证据充分、没有有效新题、无法确保预算或用户要求停止时收束，保留不确定结论。
+
 ## 近期结果先核对时间
 
 涉及当前能力或版本变化时，检查可用的对局日期证据。按[近期公开结果](references/validation.md#近期公开结果)使用 --timeline、--as-of 和 --window-days。在相同题面、型号、档位和环境下比较相邻窗口，按样本量选择时长，默认各 30 天。读 recency.csv，列出两期分母、日期覆盖、未核项。若近期公开结果也有变化，不得把历史差异直接归因于渠道。没有核实日期就标“仅历史快照”。不使用下载时间、发布时间或对局号推断答题时间，不因一次波动声称模型内部改版。
@@ -28,7 +34,7 @@ description: Audit model API delivery, latency, token reporting and answer quali
 
 ## 扩展区分题和独立验证
 
-用户要求更多区分题、Gemini 4 或独立验证时，先读[选题方法及限制](references/validation.md)。doctor 的 public_cases 是原有 95 题，panel_counts 应另列 contrast-four 90、verify-four 9、verify-art 79。离线导出用 scripts/panel_inventory.py。扩展区分题用 plan suite --panel contrast-four --model A,B。仅限唯一最优列加 --single-gold，按历史预算先筛选加 --fit-budget。验证用 plan public --panel verify-four 或 --panel verify-art 加确切型号。留出集不得筛掉公开答错的题。按题型和解的数量单列结果。禁止将首猜验证当作棋局验证。无对应型号就报告缺额，不自动扩大预算或发送请求。
+需更多区分题或独立验证时，先读[选题方法及限制](references/validation.md)。doctor 的 public_cases 是原有 95 题，panel_counts 应另列 contrast-four 90、verify-four 9、verify-art 79。离线导出用 scripts/panel_inventory.py。扩展区分题用 plan suite --panel contrast-four --model A,B。仅限唯一最优列加 --single-gold，按历史预算先筛选加 --fit-budget。验证用 plan public --panel verify-four 或 --panel verify-art 加确切型号。留出集不得筛掉公开答错的题。按题型和解的数量单列结果。禁止将首猜验证当作棋局验证。无对应型号就报告缺额，不自动扩大预算或发送请求。
 
 ## 先读用户当前输入和本轮上下文，再选择入口
 
@@ -71,7 +77,7 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --model "$MODEL"
 
 直接使用当前已安装目录，无需先打开 GitHub 或检测 Kaggle。默认用 audit.py find、show 和 plan public 读取内置题。显式 --bank 优先。单独 public 优先同型号公开命中题，默认三题，可用 --sample 调整。单次命中不能证明稳定，公开未命中单列挑战，不进核心保留率。按[证据分层](references/sources.md#分层和证据)核对同题重复依据。找不到同型号就说明缺口，跨型号需用户明确指定或同意，禁止静默替换。只把原题消息发给模型。
 
-仅在用户要求扩展题库、刷新或指定其他样本时尝试 prepare.py --online。Kaggle 访问失败时使用符合原筛选条件的内置快照，告知来源、实际题数和不足。若用户要求最新数据，旧快照只能作为补充。某阶段缺题不影响已授权的 quick、speed 和 svg。真实模型请求仍需目标接口可达、授权及安全凭证，收到异常仍执行停止策略。
+需要近期或更有区分度的证据时可主动检索，支持的题源可用 prepare.py --online。Kaggle 访问失败时使用符合原筛选条件的内置快照，告知来源、实际题数和不足。若用户要求最新数据，旧快照只能作为补充。某阶段缺题不影响已授权的 quick、speed 和 svg。真实模型请求仍需目标接口可达、授权及安全凭证，收到异常仍执行停止策略。
 
 ## 工作流程
 
