@@ -1,6 +1,6 @@
 ---
 name: model-channel-audit
-description: Run a staged audit using same-model Kaggle contrast and independent validation panels, the 95-sample base bank or an explicit local bank to compare delivery, speed and answer differences. Use for Token 计量审计、输出上限与推理档位复验、双向型号区分、FACTS 金标、渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
+description: Run a staged audit using same-model Kaggle contrast and independent validation panels, the 95-sample base bank or an explicit local bank to compare delivery, speed and answer differences. Use for 近期公开基线变化、Token 计量审计、输出上限与推理档位复验、双向型号区分、FACTS 金标、渠道可用性、模型能力复核、降智争议、Kaggle 同题对比、SVG 鹈鹕、长文档或多轮历史评测. Supports doctor preflight, non-interactive agent permission recovery, current-task conversation inputs, local hidden key entry, model discovery, offline replay and authorized Chat Completions, Responses and Anthropic Messages probes. Excludes load testing and gateway administration.
 ---
 
 # 模型渠道质量审查
@@ -15,6 +15,10 @@ description: Run a staged audit using same-model Kaggle contrast and independent
 2. 连通后继续测同型号的 Kaggle 区分题。目标公开命中率 ≥80%，有低命中对照，且比至少三款对照的平均命中率高 ≥20 个百分点。按型号独立选题，预览核对实际题数、公开预算覆盖和缺口。
 3. 接着测未参与筛选的同型号留出题，分开报告棋局、字符画首猜，再按授权做 SVG。严格同题横评另用 --paired，详见[分阶段规则](references/validation.md#默认能力审查)。
 4. 读 decision.json 的 assessment、assessment.csv 和 conditions.csv。按型号给出各阶段已测、交付、可评分与命中数，至少列一道差异题的公开网址、位置、对照分母、实答、耗时和计量。样本不足必须保留缺口。缺同型号证据时只报告通路与已测任务，明确“能力未验证”。不得用相邻版本填充。
+
+## 近期结果先核对时间
+
+每次能力审查先查是否有本轮可用的对局日期索引或公开时间数据。按[近期公开结果](references/validation.md#近期公开结果)使用 --timeline、--as-of 和 --window-days。优先比较同一题面、同型号、同档位和同版本最近 30 天与此前 30 天的命中率、输出和耗时，同时保留冻结基线。读 recency.csv，列出两期分母、日期覆盖、未核项。若近期公开结果也有变化，不得把历史差异直接归因于渠道。没有核实日期就标“仅历史快照”。不使用下载时间、发布时间或对局号推断答题时间，不因一次波动声称模型内部改版。
 
 ## 计量异常与降智争议
 

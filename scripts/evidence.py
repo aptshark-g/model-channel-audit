@@ -153,6 +153,10 @@ def progression(rows,profiles):
             rated=[r for r in full if r.get('grade') in ('correct','wrong')]
             item.update({stage+'_attempted':len(group),stage+'_delivered':len(full),
                          stage+'_rated':len(rated),stage+'_hits':sum(r['grade']=='correct' for r in rated)})
+        dated=[r for r in records if r.get('capability_phase')=='screen' and r.get('recent_n',0)>=3]
+        item['recent_screen_n']=len(dated)
+        item['recent_below_80']=sum(r['recent_rate']<.8 for r in dated)
+        item['recent_status']='有近期同题依据' if dated else '近期同题不足，不能判断当前公开表现' if profile.get('timeline_sha') else '缺少对局日期，仅历史快照'
         item['screen_planned']=profile['screen']
         item['holdout_planned']=profile['holdout']
         item['screen_missing']=profile['screen_target']-profile['screen']
@@ -180,5 +184,6 @@ def progression(rows,profiles):
         elif item['holdout_hits']<item['holdout_rated']:result+='。留出题有错答'
         elif item['holdout_rated']<profile['holdout_target']:result+='。留出验证不完整'
         if item['budget_limited']:result+='。部分区分题预算覆盖偏低'
+        if item['recent_below_80']:result+='。近期公开命中低于筛选门槛，需核对基线变化'
         item['finding']=result
         yield item

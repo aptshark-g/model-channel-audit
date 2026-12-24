@@ -182,6 +182,7 @@ def plan(a):
     for h,peer,label in picks:
         policy='fixed' if a.baseline or label else 'selected_by_outcome'
         k,v=metadata(h,a.model,peer,a.cap or 8192,a.timeout,policy)
+        attach_dates(v,h,getattr(a,'windows',None))
         if label:v['direction']=label
         if low:v.update(budget_profile(load()[h],models))
         lib[k]=v|dict(_messages=one(load()[h]['question']))
@@ -191,7 +192,7 @@ def plan(a):
           directions=directions,low_cost=low,fit_budget=a.fit_budget,baseline=a.baseline,holdout=a.panel!=PANELS[0])
 
 
-def capability_plan(model,limit,timeout):
+def capability_plan(model,limit,timeout,windows=None):
     """Screen for replicated same-input gaps, then verify on untouched games."""
     if not 1<=limit<=50:raise ValueError('每型号公开题总数限 1–50。')
     target=limit-2 if limit>=4 else limit
@@ -215,7 +216,9 @@ def capability_plan(model,limit,timeout):
         if not coverage:
             weak_budget+=1
             continue
-        priority=(coverage<.8,len(d['answers'])>1,-gap,-weak,-len(rows),-coverage,h)
+        # Use date coverage only. Never reward a candidate for winning recent games.
+        recent=sum(windows.windows.get(str(r[0]))=='recent' for r in windows.records(h,name,rows)) if windows else 0
+        priority=(coverage<.8,recent<3,len(d['answers'])>1,-gap,-weak,-len(rows),-coverage,h)
         evidence=dict(weak_peers=weak,eligible_peers=len(controls),peer_mean=round(mean,4),
                       peer_gap=round(gap,4),screen_budget_limited=coverage<.8)
         candidates.append((priority,h,peer,evidence))
@@ -234,10 +237,29 @@ def capability_plan(model,limit,timeout):
         if extra and v.get('ref_hits') and v['public_answer'] not in {str(n) for n in v['gold_columns']}:
             v['reference_scope']='以同题全部有效对局计算命中率，首条公开原答未命中'
         v.update(extra,capability_phase='screen' if peer else 'holdout')
+        attach_dates(v,h,windows)
         lib[k]=v|dict(_messages=one(load()[h]['question']))
         desc[k]=v
     stats=dict(anchor=model,requested=limit,selected=len(lib),shortfall=limit-len(lib),
                screen_target=target,screen=screen,available=len(candidates),
                excluded_no_budget=weak_budget,holdout=len(lib)-screen,
                holdout_target=limit-target,panels=dict(Counter(v['panel'] for v in desc.values())))
+    stats['recent_covered']=sum(v.get('recent_n',0)>=3 for v in desc.values())
+    if windows:stats.update(windows.meta)
     return lib,list(lib),desc,stats
+
+
+def attach_dates(v,h,windows):
+    d=load()[h]
+    rows=d['groups'][v['public_model']]['valid']
+    if not windows:
+        v.update(recency='缺少可核验对局日期，仅用历史快照',undated_n=len(rows))
+        return
+    records=windows.records(h,v['public_model'],rows)
+    v['additional_records']=len(records)-len(rows)
+    v.update(windows.observations(records,d['answers']))
+    peer=v.get('baseline_model')
+    if peer and peer in d['groups']:
+        comparison=windows.observations(windows.records(h,peer,d['groups'][peer]['valid']),d['answers'])
+        for key in ('recent_n','recent_rate','recent_hits','prior_n','prior_rate','prior_hits'):
+            v['peer_'+key]=comparison[key]

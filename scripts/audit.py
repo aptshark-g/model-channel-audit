@@ -4,6 +4,7 @@ import doctor
 from evidence import progression
 import selection
 import panels
+import recency
 import checkpoint
 import four
 import difflib
@@ -297,6 +298,9 @@ def budget_lines(jobs):
         if not m.get('ref_n'):
             yield name+' 无同型号有效公开回答'
             continue
+        if m.get('timeline_sha'):
+            yield (f"{name} 近期命中 {m['recent_hits']}/{m['recent_n']}，前期 {m['prior_hits']}/{m['prior_n']}，"
+                   f"日期缺失 {m['undated_n']}。{m['recency']}")
         n=m['ref_n']
         if 'direction' in m:yield name+' 对照方向 '+m['direction']
         if 'input_p90' in m:
@@ -434,6 +438,9 @@ DEFAULT_STAGES='quick,speed,public,svg'
 def profile_line(model,profile):
     result=(f"{model} 区分题 {profile['screen']}/{profile['screen_target']}，"
             f"独立留出 {profile['holdout']}/{profile['holdout_target']}，缺 {profile['shortfall']} 题")
+    if profile.get('timeline_sha'):
+        result+=f"。近期同题至少三局的题数 {profile['recent_covered']}，截至 {profile['as_of']}，窗口 {profile['window_days']} 天"
+    else:result+='。无对局日期，仅历史快照'
     if not profile['screen']:result+='。无同型号合格区分题，能力未验证'
     if profile['excluded_no_budget']:result+=f"。另有 {profile['excluded_no_budget']} 题无历史预算覆盖"
     return result
@@ -494,7 +501,7 @@ def single_suite(a):
     sampling=None
     profile=None
     if progressive(a):
-        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout)
+        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout,getattr(a,'windows',None))
         profile=capability[3]
     for stage in stages:
         if profile and stage=='public' and not profile['selected']:
@@ -824,6 +831,9 @@ def main():
             cmd.add_argument('--extra-svg',action='store_true')
         if name!='inventory':cmd.add_argument('--paired',action='store_true',help='多型号四子棋按完整题面取稳定命中的交集')
         if name!='inventory':
+            cmd.add_argument('--timeline',type=Path,help='由 recency.py 生成的公开对局日期索引')
+            cmd.add_argument('--as-of',help='核对截至日，UTC YYYY-MM-DD')
+            cmd.add_argument('--window-days',type=int,help='相邻窗口各自的长度，默认 30 天')
             cmd.add_argument('--directional',action='store_true',help='按 A 强、B 强和双方稳定三组取同题，不跨组补齐')
             cmd.add_argument('--low-cost',action='store_true',help='按公开输入输出和耗时 P90 取低成本区分题')
         cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
@@ -877,6 +887,11 @@ def main():
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.PANELS else DEFAULT_STAGES
+        if a.timeline is not None or a.as_of is not None or a.window_days is not None:
+            if not a.timeline or not a.as_of:raise ValueError('日期核对必须同时指定 --timeline 和 --as-of。')
+            if not (a.panel in panels.PANELS or a.stage=='suite' and progressive(a)):
+                raise ValueError('日期核对仅支持分阶段 suite 或扩展面板。')
+            a.windows=recency.Windows(a.timeline,a.as_of,a.window_days if a.window_days is not None else 30)
         if a.sample is None:a.sample=5 if a.stage=='suite' and progressive(a) else 3
         if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
         if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')

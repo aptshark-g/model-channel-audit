@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 FILES=['SKILL.md','agents/openai.yaml','assets/report.html','assets/feedback.md','assets/kaggle-public.json','assets/kaggle-four.json','assets/kaggle-observations.json','assets/kaggle-panels.json',
        'references/sources.md','references/validation.md','references/stages.md','references/metrics.md',
-       *['scripts/'+s+'.py'for s in ('audit','evidence','panels','panel_inventory','doctor','local_input','four','visual','checkpoint','selection','prepare','compare','report','transport','connect','diagnosis','verify','release')]]
+       *['scripts/'+s+'.py'for s in ('audit','recency','evidence','panels','panel_inventory','doctor','local_input','four','visual','checkpoint','selection','prepare','compare','report','transport','connect','diagnosis','verify','release')]]
 def bundle(target):
     out=Path(target).expanduser().resolve()
     if out==ROOT or ROOT in out.parents or out.suffix.lower()!='.zip':raise ValueError('选择安装目录外的新 ZIP')

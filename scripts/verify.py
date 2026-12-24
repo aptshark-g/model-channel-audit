@@ -976,6 +976,68 @@ def test_progression(tmp):
     require(len(jobs)==2 and 'profiles' not in info,'respect explicit connectivity only')
 
 
+def test_recency(tmp):
+    import panels
+    import recency
+    timeline=tmp/'periods.json'
+    dates=tmp/'episodes.csv'
+    dates.write_text('Id,CreateTime,EndTime\n'
+        '1,2026-04-01T00:00:00Z,2026-04-01T00:03:00Z\n'
+        '2,2026-04-29T10:00:00Z,2026-04-29T10:02:00Z\n'
+        '3,2026-05-01T01:00:00+08:00,2026-05-01T01:01:00+08:00\n'
+        '4,2026-03-31T23:59:58Z,2026-03-31T23:59:59Z\n'
+        '5,2026-03-02T00:00:00Z,2026-03-02T00:00:01Z\n'
+        '6,2026-03-10T01:00:00Z,2026-03-10T01:02:00Z\n'
+        '7,2026-03-31T23:59:58Z,2026-04-01T00:00:01Z\n'
+        '8,2026-05-01T00:00:00Z,2026-05-01T00:02:00Z\n')
+    snapshot=recency.build(dates,{str(x) for x in range(1,10)})
+    timeline.write_text(json.dumps(snapshot))
+    windows=recency.Windows(timeline,'2026-04-30',30)
+    rows=[[i,int(i<4),i*10,i,10] for i in range(1,10)]
+    result=windows.observations(rows+[rows[0]],[1])
+    require((result['recent_n'],result['prior_n'],result['change_pp'])==(3,3,100),'non-overlapping UTC windows')
+    require(result['boundary_n']==result['undated_n']==result['future_n']==1,'no guess by ID or archive date')
+    require('change_pp' not in windows.observations(rows[1:],[1]),'no trend for tiny samples')
+    model='claude-fable-5-2'
+    _,keys,desc,_=panels.capability_plan(model,5,210)
+    v=desc[keys[0]]
+    h=v['reference_sha']
+    d=panels.load()[h]
+    name=v['public_model']
+    n,i=map(int,re.findall(r'\[(\d+)\]',d['locator'])[:2])
+    board=list(reversed([list(line) for line in four.position(d['opening']).splitlines()]))
+    steps=[[{},{}] for _ in range(n+1)]
+    steps[n-1][i]=dict(observation=dict(observationString=json.dumps(dict(current_player='xo'[i],board=board))))
+    call=dict(transport_attempts=1,finish_reason='stop',prompt=d['question'],model=name,
+              response='Final Answer: 2',duration_secs=1,generation_tokens=4,prompt_tokens=10)
+    steps[n][i]=dict(action=dict(submission=2,call_details=[call]),info=dict(actionApplied=2))
+    game=dict(name='open_spiel_connect_four',configuration=dict(actTimeout=3600,runTimeout=108000,seed=1),
+              module_version=d['module_version'],version=d['game_version'],steps=steps)
+    archive=tmp/'public.zip'
+    with zipfile.ZipFile(archive,'w') as z:
+        for eid in range(1,7):
+            game['info']=dict(EpisodeId=eid)
+            game['configuration']['seed']=eid
+            call.update(model=name if eid!=2 else 'wrong-model',prompt=d['question']+('!' if eid==3 else ''))
+            game['version']='other' if eid==4 else d['game_version']
+            z.writestr(str(eid)+'.json',json.dumps(game))
+    extra=recency.game_updates(archive,panels.load(),{'1'})
+    require(extra['updates'][h][name]==[[5,2,4,1,10]],'no mismatched or redundant updates')
+    snapshot.update(extra)
+    snapshot['periods'].update({str(r[0]):['2026-04-10']*2 for r in d['groups'][name]['valid'][:4]})
+    timeline.write_text(json.dumps(snapshot))
+    a=Namespace(stage='suite',stages='quick,public',model=model,endpoint=None,
+        ids=None,repeat=1,timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,check_model=False)
+    a.windows=recency.Windows(timeline,'2026-04-30',30)
+    jobs,info,digest=audit.suite_plan(a)
+    first,body=jobs[2]
+    require(first['recent_n']==4 and first['additional_records']==1 and first['prior_n']==1,'date-aware prompt selection')
+    require(body['messages']==prepare.one(d['question']),'no date evidence in prompt')
+    a.windows=recency.Windows(timeline,'2026-05-31',30)
+    other,_,changed=audit.suite_plan(a)
+    require(digest!=changed and [m['id'] for m,b in jobs[-2:]]==[m['id'] for m,b in other[-2:]],'bind dates, preserve holdouts')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -987,6 +1049,7 @@ def run():
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
+        test_recency(tmp)
         test_progression(tmp)
         test_facts(tmp)
         test_runner(tmp)
@@ -1035,7 +1098,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

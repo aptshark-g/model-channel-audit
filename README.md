@@ -78,6 +78,10 @@ python3 -B "$S/scripts/audit.py" plan public --model claude-fable-5-2
 
 内含 Kaggle 的 60 道 Four in a Row、22 道 Word Art 和 13 道 Word Association，附公开提交、模型、对局位置、耗时及用量。按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 节选、去重和整理，详见[署名与题源](references/sources.md)。默认优先同型号公开命中题，缺额保留。报告分开列出完整交付、交付后命中和端到端命中，并提供[像素评分与分层口径](references/metrics.md)。中断后按[原版计划续跑](references/stages.md#断点续跑)，未知回执不自动重发。实测仍需指定可访问的模型接口。
 
+## 近期对照
+
+可用本地 Meta Kaggle 对局时间表及新版公开棋局，按[近期公开结果](references/validation.md#近期公开结果)生成日期索引。默认窗口为最近 30 天和此前 30 天。无对局日期时只展示历史快照。同题差异不能单独证明换模或内部调整。
+
 ## 同题能力筛查
 
 [四子棋主集](references/sources.md#四子棋主集和补充集)覆盖 Fable 5.1、Fable 5.2 和 Opus 5.5。40 题中 16 道稳定、14 道区分、6 道波动、4 道挑战，另有 20 道补充。每题附参考与对照型号的逐局落子，可用离线脚本从 Kaggle 原包复验。强弱仅指该题，题集是定向筛选样本。先用 audit.py inventory --out 新目录查看构成，或用 audit.py plan public --model claude-fable-5-1 --panel main 预览。若只要三道高区分度样本，加 --contrast-only。预览不消耗模型额度。
