@@ -4,7 +4,7 @@
 |---|---|---|
 | quick | 两笔，同一道心算分别用 JSON 和 SSE，每笔上限 1024 | 鉴权、可用、有效正文、结束事件和短题正确性。可以对照同题交付耗时，单次结果不能估计稳定性 |
 | speed | 三个固定任务 × 两种协议 | 短题加固定长度抄写。分开看首字、停顿、总耗时和正确交付。不同轮交替协议顺序 |
-| public | 默认内置同型号对局，最多 3 题，优先有重复证据的四子棋主集。指定 --bank 时预览所选题库 | 公开模型原答、标准答案、实答差异，标出型号和参数可比性 |
+| public | 常规套件默认 3 道区分和 2 道独立留出题。单独 public 默认 3 题。指定 --bank 时预览所选题库 | 公开模型原答、标准答案、实答差异，标出型号和参数可比性 |
 | svg | P1、P2、P3 鹈鹕，U1 火烈鸟 | 默认上限 16384。安全栅格化、像素评分和人工语义核对 |
 | protocol | 同一公开题各测 JSON、SSE | 排除提交内容差异，查早断、缺 DONE、空文 |
 | history | 每题 N、H | 从一条原始提示词去往轮，再与有历史的完整单条提示词配对 |
@@ -20,7 +20,7 @@
 S 为 Skill 根目录，D 为 Skill 之外的私有工作目录。每批用新目录。明确指定用户自己的完整 HTTPS 接口和型号，不猜测地址或自动换渠道。
 
 ```sh
-python3 -B "$S/scripts/audit.py" plan quick --model "$MODEL" --endpoint "$URL"
+python3 -B "$S/scripts/audit.py" plan suite --model "$MODEL" --endpoint "$URL"
 python3 -B "$S/scripts/audit.py" plan speed --model "$MODEL" --endpoint "$URL" --repeat 2
 python3 -B "$S/scripts/audit.py" plan public --model "$MODEL" --endpoint "$URL" --bank "$D/art"
 python3 -B "$S/scripts/audit.py" plan history --model "$MODEL" --bank "$D/history"
@@ -69,9 +69,9 @@ python3 -B "$S/scripts/audit.py" models --endpoint "$URL" --credential dialog
 python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,public,svg --credential dialog
 ```
 
-三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认四阶段 quick,speed,public,svg。只试连通用 --stages quick。组合快测和测速复用首轮两笔，共 6 笔短题，加最多 3 笔公开题及 P1、P2、P3、U1，共最多 13 笔、96,256 输出 token 上限。--extra-svg 追加帆船和钟表。--speed-repeat 2 将组合测速做两轮，第二轮倒序并交换 JSON 与 SSE 的顺序。单独测速用 --repeat。
+三种入口任选其一。start 支持 --model 指定精确 ID，缺少时由用户选择。默认输出到用户目录下 model-audits 的新子目录，结束 JSON 给出 output。默认四阶段 quick,speed,public,svg。只试连通用 --stages quick。组合快测和测速复用首轮两笔，共 6 笔短题，加最多 5 笔公开题及 P1、P2、P3、U1，共最多 15 笔、112,640 输出 token 上限。--extra-svg 追加帆船和钟表。--speed-repeat 2 将组合测速做两轮，第二轮倒序并交换 JSON 与 SSE 的顺序。单独测速用 --repeat。
 
-同站点 --model A,B 或在系统窗口多选，一次确认合计预算，依次执行。上下文 model 支持型号数组。默认以首型号的公开命中题作为共用题，--reference 可明确指定参考型号。其他型号不冒充同型号公开对照。缺题显示缺口，完全没有匹配时组合跳过 public。目录保存在私有 catalogue.json，仅含过滤后的型号和查询时间，分享前检查。明文 Key 只在进程内使用。
+同站点 --model A,B 或在系统窗口多选，一次确认合计预算，依次执行。上下文 model 支持型号数组。默认套件按各型号独立选题，严格同题交集用 --paired，--reference 可明确指定参考型号。其他型号不冒充同型号公开对照。缺题显示缺口，完全没有匹配时组合跳过 public。目录保存在私有 catalogue.json，仅含过滤后的型号和查询时间，分享前检查。明文 Key 只在进程内使用。
 
 单题达到输出上限标为 continue_item，记录交付失败后继续已批准计划。认证、权限、余额、渠道故障仍停止，限流冷却。不重发，不自动加预算。
 

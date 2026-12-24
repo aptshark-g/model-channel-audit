@@ -189,3 +189,55 @@ def plan(a):
     return lib,list(lib),desc,dict(panel=a.panel,models=models,requested=a.sample,available=available,
           selected=len(lib),shortfall=a.sample-len(lib),single_gold=a.single_gold,
           directions=directions,low_cost=low,fit_budget=a.fit_budget,baseline=a.baseline,holdout=a.panel!=PANELS[0])
+
+
+def capability_plan(model,limit,timeout):
+    """Screen for replicated same-input gaps, then verify on untouched games."""
+    if not 1<=limit<=50:raise ValueError('每型号公开题总数限 1–50。')
+    target=limit-2 if limit>=4 else limit
+    candidates=[]
+    weak_budget=0
+    for h,peer in pick('contrast-four',[model]):
+        d=load()[h]
+        name=model_name(d,model)
+        stats=rates(d)
+        rows=d['groups'][name]['valid']
+        controls={k:rate for k,rate in stats.items() if k!=name and len(d['groups'][k]['valid'])>=3}
+        weak=sum(rate<=.4 for rate in controls.values())
+        legal=sum(score!=-1000 for score in d['scores'])
+        chance=len(d['answers'])/legal
+        if len(rows)<3 or not weak or peer not in controls or chance>=.5:continue
+        if len(controls)<3:continue
+        mean=sum(controls.values())/len(controls)
+        gap=stats[name]-mean
+        if gap<.20-1e-10:continue
+        coverage=sum(row[2]<=8192 and row[3]<=timeout for row in rows)/len(rows)
+        if not coverage:
+            weak_budget+=1
+            continue
+        priority=(coverage<.8,len(d['answers'])>1,-gap,-weak,-len(rows),-coverage,h)
+        evidence=dict(weak_peers=weak,eligible_peers=len(controls),peer_mean=round(mean,4),
+                      peer_gap=round(gap,4),screen_budget_limited=coverage<.8)
+        candidates.append((priority,h,peer,evidence))
+    chosen=[(h,peer,info) for _,h,peer,info in sorted(candidates)[:target]]
+    screen=len(chosen)
+    holdouts=[pick(panel,[model]) for panel in PANELS[1:]]
+    # Fixed hash order within each holdout, alternated without consulting answers.
+    for i in range(max(map(len,holdouts))):
+        for pool in holdouts:
+            if i<len(pool) and len(chosen)<screen+limit-target:
+                chosen.append((*pool[i],{}))
+    lib={}
+    desc={}
+    for h,peer,extra in chosen:
+        k,v=metadata(h,model,peer,8192,timeout,'selected_by_outcome')
+        if extra and v.get('ref_hits') and v['public_answer'] not in {str(n) for n in v['gold_columns']}:
+            v['reference_scope']='以同题全部有效对局计算命中率，首条公开原答未命中'
+        v.update(extra,capability_phase='screen' if peer else 'holdout')
+        lib[k]=v|dict(_messages=one(load()[h]['question']))
+        desc[k]=v
+    stats=dict(anchor=model,requested=limit,selected=len(lib),shortfall=limit-len(lib),
+               screen_target=target,screen=screen,available=len(candidates),
+               excluded_no_budget=weak_budget,holdout=len(lib)-screen,
+               holdout_target=limit-target,panels=dict(Counter(v['panel'] for v in desc.values())))
+    return lib,list(lib),desc,stats

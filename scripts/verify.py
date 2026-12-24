@@ -374,11 +374,11 @@ def test_connection(tmp):
         except connect.Cancelled:pass
         else:raise AssertionError('cancel ignored')
     a=Namespace(stage='suite',stages='quick,speed,public,svg',model='claude-fable-5-2',endpoint=endpoint,
-                ids=None,repeat=1,timeout=10,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
+                ids=None,repeat=1,timeout=210,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
                 credential='dialog',out=tmp/'interactive',check_model=True)
     jobs,info,digest=audit.suite_plan(a)
-    require(len(jobs)==13 and len(set(m['request_sha'] for m,b in jobs))==11,'bounded, distinct jobs')
-    require(info['output_cap']==96256 and [m['case'] for m,b in jobs[-4:]]==['P1','P2','P3','U1'],'budget')
+    require(len(jobs)==15 and len(set(m['request_sha'] for m,b in jobs))==13,'bounded, distinct jobs')
+    require(info['output_cap']==112640 and [m['case'] for m,b in jobs[-4:]]==['P1','P2','P3','U1'],'budget')
     a.speed_repeat=2
     a.extra_svg=True
     expanded,_,_=audit.suite_plan(a)
@@ -425,7 +425,7 @@ def test_start_command(tmp):
          patch.object(audit,'discover',return_value={'models':[model]}) as lookup, \
          patch.object(audit,'request',return_value=received) as send,redirect_stdout(StringIO()) as stdout:
         require(audit.main()==0 and hidden.call_count==lookup.call_count==1,'guided entry')
-        require(send.call_count==13 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
+        require(send.call_count==15 and all(c.args[0]==url and c.args[2]==secret for c in send.call_args_list),'bound suite')
         require(secret not in stdout.getvalue() and not any(secret.encode() in f.read_bytes() for f in out.iterdir()),'private output')
         require((out/'report.html').is_file() and (out/'comparison.csv').is_file(),'suite report')
     require(json.loads((out/'catalogue.json').read_text())['models']==[model],'catalogue')
@@ -922,6 +922,60 @@ def test_facts(tmp):
         require(row['grade']==expected and report.summary([row])['core_n']==0,'only gold, no model baseline')
 
 
+def test_progression(tmp):
+    import panels
+    url='https://example.invalid/v1/chat/completions'
+    known='claude-fable-5-2'
+    for model in ('claude-fable-5-1',known,'claude-opus-5-5','gemini-4-hydrogen'):
+        lib,keys,desc,stats=panels.capability_plan(model,5,210)
+        require(stats['screen']==3 and stats['holdout']==2,'default evidence slots')
+        require(len({desc[k]['board_sha'] for k in keys[:3]})==3,'no mirrored samples')
+        for k in keys[:3]:
+            v=desc[k]
+            require(prepare.model_match(model,v['public_model']) and v['ref_n']>=3 and
+                    v['ref_rate']>=.8 and v['baseline_rate']<=.4 and v['baseline_n']>=3,'same model contrast')
+            require(v['peer_gap']>=.2 and v['eligible_peers']>=3 and v['joint_covered']>0,'broader comparison')
+            require(lib[k]['_messages']==prepare.one(panels.load()[v['reference_sha']]['question']),'public prompt only')
+        require(all(desc[k]['stratum']=='holdout' for k in keys[3:]),'independent checks')
+    a=Namespace(stage='suite',model=known,endpoint=url,stages='quick,public',ids=None,
+        repeat=1,mode='auto',effort='auto',cap=None,interval=0,timeout=210,no_usage=False,
+        out=tmp/'step-test',check_model=False)
+    jobs,info,digest=audit.suite_plan(a)
+    require(len(jobs)==7 and jobs[2][0]['capability_phase']=='screen','short to screening')
+    replies=[]
+    for meta,_ in jobs:
+        if meta['stage']=='quick':text='1382'
+        elif meta['task']==four.TASK:text='Final Answer: '+str(meta['gold_columns'][0])
+        else:text=json.dumps({'guess':meta['target']})
+        replies.append(dict(status=200,verdict='complete',visible_text=text,endpoint=url,sec=1))
+    replies[2].update(verdict='length_empty',visible_text='',finish='length')
+    with patch.object(audit,'request',side_effect=replies) as send,redirect_stdout(StringIO()):
+        require(audit.execute(a,jobs,info,secrets.token_hex(24))==0 and send.call_count==7,'continue after a single cap hit')
+    result=json.loads((a.out/'decision.json').read_text())
+    proof,=result['assessment']
+    require(proof['quick_hits']==2 and proof['screen_attempted']==3 and proof['screen_rated']==2 and
+            proof['screen_hits']==2 and proof['holdout_attempted']==2 and '不足' in proof['finding'],'separate task evidence')
+    require('public_scoring' not in result and (a.out/'assessment.csv').is_file(),'avoid mixed score')
+    a.out=tmp/'progression-stopped'
+    capped=dict(endpoint=url,status=200,sec=1,verdict='length_empty',visible_text='',finish='length')
+    with patch.object(audit,'request',return_value=capped) as send,redirect_stdout(StringIO()):
+        require(audit.execute(a,jobs,info,secrets.token_hex(24))==3 and send.call_count==2,'no delivery blocks next stage')
+        a.resume=True
+        require(audit.execute(a,jobs,info,secrets.token_hex(24))==3 and send.call_count==2,'no gate bypass on resume')
+    state=json.loads((a.out/'decision.json').read_text())
+    require(state['reason']=='quick_no_delivery' and state['skipped']==5,'unexecuted budget')
+    a.resume=False
+    a.model=known+',unknown-model'
+    jobs,info,_=audit.suite_plan(a)
+    require(len(jobs)==9 and info['profiles']['unknown-model']['selected']==0,'never borrow a neighbour')
+    missing=list(evidence.progression([],info['profiles']))[1]
+    require('能力未验证' in missing['finding'] and missing['screen_pct'] is None,'missing reference is not a pass')
+    a.model=known
+    a.stages='quick'
+    jobs,info,_=audit.suite_plan(a)
+    require(len(jobs)==2 and 'profiles' not in info,'respect explicit connectivity only')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -933,6 +987,7 @@ def run():
     test_decisions()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
+        test_progression(tmp)
         test_facts(tmp)
         test_runner(tmp)
         test_doctor(tmp)
@@ -980,7 +1035,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

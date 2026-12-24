@@ -108,7 +108,7 @@ def summary(rr):
                or r.get('task') in ('Word Art',four.TASK) and r.get('target') or r.get('grade') in ('correct','wrong')]
     delivered=[r for r in objective if r['verdict']=='complete']
     hits=sum(r.get('grade')=='correct' for r in delivered)
-    core=[r for r in objective if r.get('stratum') in ('contrast','stable') and r.get('public_exact')
+    core=[r for r in objective if r.get('stratum') in ('contrast','stable') and (r.get('public_exact') or r.get('capability_phase')=='screen' and r.get('ref_rate',0)>=.8)
           and r.get('public_model') and r.get('model') and model_match(r['model'],r['public_model'])]
     retained=sum(r.get('verdict')=='complete' and r.get('grade')=='correct' for r in core)
     a=dict(n=len(rr),cancelled=v['cancelled'],eligible=total,http200=codes[200],complete=len(ok),
@@ -198,6 +198,11 @@ def write(out,rows,title):
         if not r.get('executor') or not r.get('bank_sha'):
             r['cohort']=str(r.get('cohort') or '')+' / '+str(r.get('batch') or '版本未核验')
     overview=group(rows,keys)
+    assessment=[]
+    for scope,observations in evidence.grouped(rows,('batch','endpoint','cohort')):
+        profiles={r['model']:r['capability_profile'] for r in observations if r.get('capability_profile')}
+        assessment.extend(scope|item for item in evidence.progression(observations,profiles))
+    csvfile(out/'assessment.csv',assessment,None if assessment else ['model','finding'])
     usage=list(evidence.metering(rows))
     controls_report=list(evidence.experiments(rows))
     repeated=list(evidence.repeated_errors(rows))
@@ -238,6 +243,8 @@ def write(out,rows,title):
                    text_tokens='正文token',parts_sum='正文加推理',parts_delta='报告减分项',parts_ratio='报告除以分项',
                    over_cap='报告超限',body_to_first='首包至正文秒',ct_vs_p50='报告输出相对公开P50倍数',ct_vs_p90='报告输出相对公开P90倍数',
                    ref_output_p50='同题输出P50',ref_output_p90='同题输出P90',direction='对照方向',experiment='实验变量',connection_attempts='连接尝试次数')
+    metrics.update(capability_phase='能力阶段',weak_peers='低命中对照数',eligible_peers='可比对照数',
+                   peer_mean='对照平均命中率',peer_gap='高于对照均值',screen_budget_limited='历史预算覆盖不足八成')
     metrics.update(panel='题集',stratum='证据层',baseline_model='对照型号',ref_hits='参考命中数',baseline_hits='对照命中数',ref_n='参考观测数',ref_rate='参考命中率',baseline_n='对照观测数',
                    baseline_rate='对照命中率',rate_gap='命中率差',difficulty_proxy='难度代理',visual_score='像素检查分',png='预览图')
     csvfile(out/'逐笔明细.csv',[{label:r.get(k) for k,label in metrics.items()} for r in rows])
@@ -252,7 +259,7 @@ def write(out,rows,title):
     csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
     csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
     csvfile(out/'conditions.csv',[r for r in rows if r.get('public_step_s') or r.get('panel')=='verify-art'],
-            'id model case panel input_p90 output_p90 seconds_p90 answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
+            'id model case panel capability_phase weak_peers eligible_peers peer_mean peer_gap input_p90 output_p90 seconds_p90 answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
     csvfile(out/'comparison.csv',rows,'id model task source_id panel stratum ref_hits ref_n ref_rate baseline_model baseline_hits baseline_n baseline_rate peer_count reference_rule rate_gap difficulty_proxy target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
@@ -264,7 +271,11 @@ def write(out,rows,title):
     if (out/'catalogue.json').is_file():
         data=json.loads((out/'catalogue.json').read_text())
         catalogue='<details><summary>目录查询 '+html.escape(data['at'])+'</summary>'+html.escape(' · '.join(data['models']))+'</details>'
-    content=report.substitute(gallery=gallery,
+    assessment_table=table(assessment,dict(model='型号',quick_result='连通短题',speed_result='测速短题',
+        screen_planned='区分题计划',screen_missing='区分题缺额',screen_delivered='区分题交付',screen_rated='可评分',screen_hits='命中',
+        **{'verify-four_rated':'留出棋局判分','verify-four_hits':'棋局命中','verify-art_rated':'首猜判分','verify-art_hits':'首猜命中'},
+        finding='样本结论')) if assessment else '本批未执行默认分阶段审查，短题连通不能验证模型能力。'
+    content=report.substitute(gallery=gallery,assessment=assessment_table,
         metering=table(usage,dict(model='型号',api='协议',mode='传输',effort='档位',n='记录',final_valid='终态且基本校验通过',provisional='未确认',over_cap='超上限',capped='有上限',empty_positive='空文有消耗',comparable='分项可比',reported='可比输出',components='正文加推理',delta='差额',pattern='候选倍率',hits='符合笔数')),
         experiments=table(controls_report,dict(model='型号',case='题号',experiment='变量',a_cap='上限 A',b_cap='上限 B',a_effort='档位 A',b_effort='档位 B',transition='交付变化',a_grade='判定 A',b_grade='判定 B')) if controls_report else '无预先冻结的配对实验。',
         clusters=table(repeated,dict(model='型号',answer='相同错误答案',observations='次数',efforts='档位',ids='本地编号')) if repeated else '未发现同输入重复错答。',catalogue=catalogue,quality=table(overview+strata+directions,quality),diagnosis=diagnosis,title=html.escape(title),count=len(rows),sources=table(source_rows,dict(id='编号',model='型号',endpoint='实际接口',url='公开网址',locator='原题位置')),summary=table(overview,dict(endpoint='请求地址',model='模型',cohort='组别',n='记录',cancelled='人工停止',http200='HTTP 200',complete='完整',delivery_pct='交付 %',empty200='200 无正文',truncated='触顶',missing_done='缺 DONE',missing_terminal='缺原生结束事件',duplicate_terminal='重复结束标记',complete_with_usage='完整且用量有效',http429='429',http502='502',http503='503',timeout='超时',disconnected='断连含 TLS')),

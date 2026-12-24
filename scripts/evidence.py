@@ -135,3 +135,50 @@ def repeated_errors(rows):
         yield scope|dict(observations=len(group),independent_inputs=1,
                          efforts=','.join(sorted({str(r.get('effort')) for r in group})),
                          ids=','.join(str(r['id']) for r in group))
+
+
+def progression(rows,profiles):
+    """Keep reachability, repeated public contrast, and holdout evidence distinct."""
+    for model,profile in profiles.items():
+        records=[r for r in rows if r.get('model')==model]
+        item=dict(model=model)
+        for stage in ('quick','speed','screen','holdout','verify-four','verify-art','svg'):
+            if stage.startswith('verify-'):
+                group=[r for r in records if r.get('panel')==stage]
+            elif stage in ('screen','holdout'):
+                group=[r for r in records if r.get('capability_phase')==stage]
+            else:
+                group=[r for r in records if stage in r.get('covered_stages',[r.get('stage')])]
+            full=[r for r in group if r.get('verdict')=='complete']
+            rated=[r for r in full if r.get('grade') in ('correct','wrong')]
+            item.update({stage+'_attempted':len(group),stage+'_delivered':len(full),
+                         stage+'_rated':len(rated),stage+'_hits':sum(r['grade']=='correct' for r in rated)})
+        item['screen_planned']=profile['screen']
+        item['holdout_planned']=profile['holdout']
+        item['screen_missing']=profile['screen_target']-profile['screen']
+        item['holdout_missing']=profile['holdout_target']-profile['holdout']
+        item['budget_limited']=sum(bool(r.get('screen_budget_limited')) for r in records)
+        for phase in ('screen','verify-four','verify-art'):
+            total=item[phase+'_rated']
+            item[phase+'_pct']=round(100*item[phase+'_hits']/total,2) if total else None
+        for phase in ('quick','speed'):
+            if not item[phase+'_attempted']:status='未执行'
+            elif not item[phase+'_delivered']:status='无完整交付'
+            elif item[phase+'_hits']<item[phase+'_attempted']:status='交付或答案有异常'
+            else:status='已测短题命中'
+            item[phase+'_result']=status
+        if not profile['screen']:
+            result='无同型号合格区分题，能力未验证'
+        elif not item['screen_rated']:
+            result='区分题未获得可评分答案，能力未验证'
+        elif item['screen_hits']<item['screen_rated']:
+            result='同题出现错答，核对判分、预算与独立验证'
+        elif item['screen_rated']<profile['screen_target']:
+            result='可评分区分题不足，仅报告已测样本'
+        else:result='已测区分题均命中，仅适用于这些样本'
+        if not item['holdout_rated']:result+='。缺独立验证'
+        elif item['holdout_hits']<item['holdout_rated']:result+='。留出题有错答'
+        elif item['holdout_rated']<profile['holdout_target']:result+='。留出验证不完整'
+        if item['budget_limited']:result+='。部分区分题预算覆盖偏低'
+        item['finding']=result
+        yield item

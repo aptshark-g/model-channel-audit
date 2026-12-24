@@ -14,14 +14,14 @@
 S="${CODEX_HOME:-$HOME/.codex}/skills/model-channel-audit"
 git clone https://github.com/aptshark-g/model-channel-audit.git "$S"
 python3 -B "$S/scripts/verify.py"
-python3 -B "$S/scripts/audit.py" plan quick --model example
+python3 -B "$S/scripts/audit.py" plan suite --model claude-fable-5-2
 ```
 
 自检覆盖合成用例、95 道基础题和[扩展题集](references/validation.md)。预览不联网，不要求密钥。只有 start 确认后或 live 校验计划后才会调用付费模型。
 
 ## 当前消息和会话上下文
 
-> 使用 model-channel-audit，沿用本轮我刚才指定的接口和型号，做两笔快测。已有安全绑定凭证直接使用，缺什么再问我。
+> 使用 model-channel-audit，沿用本轮我刚才指定的接口和型号，先展示总预算。批准后从连通和测速继续做同型号 Kaggle 区分题、独立验证和 SVG。最后给出逐题差异和未验证项。
 
 Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感参数直接带入，避免重复填写。宿主支持受保护的上下文传递时，可通过 [MODEL_AUDIT_CONTEXT 或 --context-stdin](references/stages.md#运行上下文) 提供一次性凭证和 New API 连接。进程不会扫描历史聊天。若宿主只有普通文本命令入口，用户在本机隐藏框仅补密钥即可。
 
@@ -35,7 +35,7 @@ Agent 从安装目录执行 `python3 -B "$S/scripts/audit.py" doctor`，核对�
 
 > 使用 model-channel-audit 在本机启动引导测试。让我在本机窗口输入 Key、选择型号，再确认可用性、速度、公开题和四张 SVG 的预算。完成后给我对照报告。
 
-桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认展示 quick、speed、public、svg 四阶段预算，确认后按计划执行。每型号最多 13 笔，含四张 SVG。只做两笔快测须指定 --stages quick。多型号用 --model A,B，默认采用首型号的同一组公开命中题。见[分层与证据](references/sources.md#分层和证据)。可用 --api anthropic 或 --api responses 选择原生接口。
+桌面 Agent 使用安装目录中的 start。终端用户直接运行下面的命令，按提示输入地址和凭证。可只给 HTTPS 站点，程序会补全标准路径。默认展示 quick、speed、public、svg 四阶段预算，确认后按计划执行。每型号默认最多 15 笔，含四张 SVG。只做两笔快测须指定 --stages quick。多型号用 --model A,B，默认各选同型号区分和留出题，严格同题对比用 --paired。见[分层与证据](references/sources.md#分层和证据)。可用 --api anthropic 或 --api responses 选择原生接口。
 
 ```sh
 python3 -B "$S/scripts/audit.py" start
@@ -59,6 +59,7 @@ python3 -B "$S/scripts/audit.py" start --connection
 
 | 要回答的问题 | 入口 |
 | --- | --- |
+| 默认分阶段，从连通继续测公开能力 | [suite](references/validation.md#默认能力审查) |
 | 两次短请求能否正常交付 | quick |
 | 是首字等待、生成慢还是中间停顿 | speed |
 | 与公开对局相比，答案和用量有何不同 | public |

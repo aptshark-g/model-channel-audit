@@ -1,6 +1,7 @@
 """Offline by default. Requires an exact dry-run digest, HTTPS destination and a fresh credential for live mode."""
 import argparse
 import doctor
+from evidence import progression
 import selection
 import panels
 import checkpoint
@@ -138,7 +139,10 @@ def plan(a):
     descriptions={}
     pairs={}
     extended=getattr(a,'panel',None) in panels.PANELS
-    if extended:
+    if getattr(a,'capability',None):
+        lib,chosen,descriptions,sampling=a.capability
+        extended=True
+    elif extended:
         lib,chosen,descriptions,sampling=panels.plan(a)
     elif a.stage=='public' and getattr(a,'paired_models',None):
         pairs,sampling=selection.paired(lib,a.paired_models,a.sample,a.baseline,a.contrast_only)
@@ -315,7 +319,15 @@ def explain(jobs,info,digest):
         print('四子棋 v19 单步诊断。公开单步 3600 秒、整局 108000 秒，均非客户端超时。公开输出上限、推理预算、温度与传输方式未知。')
         for line in budget_lines(jobs):print(line)
         print('按有效落子筛选，不能与全请求正确交付率相减。提高预算需重新确认。')
-    if info.get('sampling'):print('公开题分层',info['sampling'])
+    if info.get('profiles'):
+        print('按型号分阶段检查。短题无完整交付则停止，满足条件后继续同型号区分题及留出验证。')
+        for model,profile in info['profiles'].items():
+            print(profile_line(model,profile))
+        for meta,_ in jobs:
+            if meta.get('capability_phase')=='screen':
+                print(meta['id'],'目标命中',meta['ref_hits'],'/',meta['ref_n'],'低命中对照数',
+                      meta['weak_peers'],'/',meta['eligible_peers'],'对照平均命中率',meta['peer_mean'])
+    elif info.get('sampling'):print('公开题分层',info['sampling'])
     print('最多',len(jobs),'笔，合计输入字节',info['input_bytes'],'输出上限合计',info['output_cap'],'不代表实际费用')
     if info.get('experiment'):print('控制变量',info['experiment'],info['values'])
     if any(m.get('retry_tls') for m,_ in jobs):print('每笔仅在发送前 TLS 连接意外断开时允许重连一次，共用原超时。')
@@ -419,6 +431,21 @@ def task_context(a):
 DEFAULT_STAGES='quick,speed,public,svg'
 
 
+def profile_line(model,profile):
+    result=(f"{model} 区分题 {profile['screen']}/{profile['screen_target']}，"
+            f"独立留出 {profile['holdout']}/{profile['holdout_target']}，缺 {profile['shortfall']} 题")
+    if not profile['screen']:result+='。无同型号合格区分题，能力未验证'
+    if profile['excluded_no_budget']:result+=f"。另有 {profile['excluded_no_budget']} 题无历史预算覆盖"
+    return result
+
+
+def progressive(a):
+    stages=stages_for_suite(a.stages)
+    return ('quick' in stages and 'public' in stages and stages.index('quick')<stages.index('public')
+            and not any(getattr(a,k,None) for k in ('reference','baseline','panel','paired','paired_models',
+                        'contrast_only','with_challenge','evidence','stratify','ids')))
+
+
 def suite_plan(a):
     models=model_ids(a.model)
     if not a.stages:a.stages=DEFAULT_STAGES
@@ -434,16 +461,21 @@ def suite_plan(a):
         a.model=models[0]
         return single_suite(a)
     jobs=[]
-    anchor=getattr(a,'reference',None) or models[0]
+    profiles={}
+    anchor=None if progressive(a) else getattr(a,'reference',None) or models[0]
     for index,model in enumerate(models,1):
         opts=argparse.Namespace(**vars(a))
         opts.model=model
         opts.reference=anchor
         batch,info,_=single_suite(opts)
+        profiles.update(info.get('profiles',{}))
         for meta,body in batch:
             meta['id']=f"m{index}-{meta['id']}"
             jobs.append((meta,body))
     if len(jobs)>100:raise ValueError('多型号合计超过 100 笔，请拆批')
+    if profiles:
+        info['profiles']=profiles
+        info['skipped_stages']=['public'] if not any(p['selected'] for p in profiles.values()) else []
     info.update(model=','.join(models),models=models,items=[m for m,_ in jobs],attempts=len(jobs),
                 input_bytes=sum(m['bytes_in'] for m,b in jobs),output_cap=sum(m['cap'] for m,b in jobs))
     return jobs,info,checkpoint.freeze(info,BANK,getattr(a,'evidence',None))
@@ -460,14 +492,22 @@ def single_suite(a):
     skipped=[]
     short_cases={}
     sampling=None
+    profile=None
+    if progressive(a):
+        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout)
+        profile=capability[3]
     for stage in stages:
-        if not extended and stage=='public' and not getattr(a,'paired_models',None) and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
+        if profile and stage=='public' and not profile['selected']:
+            skipped.append(stage)
+            continue
+        if not profile and not extended and stage=='public' and not getattr(a,'paired_models',None) and not any(model_match(getattr(a,'reference',None) or a.model,v['public_model']) and
                 v.get('target') and str(v['target']).upper()==v['public_answer'].strip().upper() for v in selected_catalog(a).values()):
             skipped.append(stage)
             continue
         opts=argparse.Namespace(**vars(a))
         opts.stage=stage
         opts.ids=None
+        if stage=='public' and profile:opts.capability=capability
         if stage=='speed':opts.repeat=getattr(a,'speed_repeat',1)
         batch,part,_=plan(opts)
         if stage=="public":sampling=part.get("sampling")
@@ -479,6 +519,7 @@ def single_suite(a):
                     continue
                 meta['covered_stages']=[stage]
                 short_cases[key]=meta
+            if profile:meta['capability_profile']=profile
             meta['requested_model']=a.model
             meta['id']=f"{len(jobs)+1:03d}-{stage}-{meta['case']}"
             jobs.append((meta,body))
@@ -487,7 +528,8 @@ def single_suite(a):
               timeout=a.timeout,interval=a.interval,attempts=len(jobs),items=[m for m,_ in jobs],
               input_bytes=sum(m['bytes_in'] for m,_ in jobs),output_cap=sum(m['cap'] for m,_ in jobs))
     if len(jobs)>100:raise ValueError('单批超过 100 笔，请拆批')
-    if sampling:info['sampling']=sampling
+    if profile:info['profiles']={a.model:profile}
+    elif sampling:info['sampling']=sampling
     if a.check_model:
         if not a.endpoint:raise ValueError('核对型号需要目标地址')
         info['catalog']=models_url(a.endpoint)
@@ -597,7 +639,9 @@ def interactive(a,context_key=None):
            f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
            "\n服务方可能收费。确认运行？")
     if not window:label+="终端请键入 yes。"
-    if info.get('sampling'):
+    if info.get('profiles'):
+        label+='\n短题阶段有完整交付后继续同型号公开题，缺额不补。\n'+'\n'.join(profile_line(m,p) for m,p in info['profiles'].items())
+    elif info.get('sampling'):
         dist=info['sampling']
         label+=f"\n公共参考 {dist.get('anchor') or ','.join(dist.get('models') or dist.get('paired') or [])}，每型号选取 {dist['requested']-dist['shortfall']} 题，缺 {dist['shortfall']} 题。"
     budgets=list(budget_lines(jobs))
@@ -605,7 +649,7 @@ def interactive(a,context_key=None):
         label+='\n公开上限未知，以下仅为历史有效回答覆盖情况。\n'+'\n'.join(budgets[:4])
         if len(budgets)>4:label+=f"\n另有 {len(budgets)-4} 条，完整条件见计划。"
     if models is None:label='模型目录不可用，以下指定型号未经核验。\n'+label
-    if info['skipped_stages']:label='已跳过缺少同型号题的 public。\n'+label
+    if info['skipped_stages'] and not info.get('profiles'):label='已跳过缺少同型号题的 public。\n'+label
     if ask('confirm',label,window=window)!='yes':raise Cancelled()
     return execute(a,jobs,info,secret)
 
@@ -642,6 +686,14 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
     def deadline(sig,frame):raise TimeoutError()
     try:
         for i,(meta,body) in enumerate(jobs[offset:],offset):
+            if info.get('profiles') and i and jobs[i-1][0]['stage']!=meta['stage']:
+                previous=jobs[i-1][0]
+                if previous['requested_model']==body['model'] and previous['stage'] in ('quick','speed'):
+                    group=[r for r in rows if r['model']==body['model'] and r['stage']==previous['stage']]
+                    if not any(r.get('verdict')=='complete' for r in group):
+                        reason=previous['stage']+'_no_delivery'
+                        code=3
+                        break
             if rows:time.sleep(a.interval)
             if sha(json.dumps(body,ensure_ascii=False,separators=(',',':')).encode())!=meta['request_sha']:
                 raise ValueError('请求体已变化，拒绝发送。')
@@ -694,14 +746,22 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                       tls_reconnects=sum(len(r.get('handshake_failures',[])) for r in rows))
         if rows:
             decision.update({k:rows[-1].get(k) for k in ('cause','action','next_step','retry_after_s')})
+        if info.get('profiles'):
+            decision['assessment']=list(progression(rows,info['profiles']))
+            if reason.endswith('_no_delivery'):
+                decision.update(action='stop',cause='上一短题阶段无完整交付',next_step='先核对截断、协议和预算，后续阶段未发出。')
         if reason=='interrupted':decision.update(action='stop',next_step='执行中断，核对检查点后再决定是否续跑。')
         if code==130:
             decision.update(action='stop',next_step='用户中止，无自动重试。')
         decision.update(batch=batch,previous=offset,attempted_now=len(rows)-offset,
                         item_failures=sum(r.get('action')=='continue_item' for r in rows))
-        decision.update(scoring(rows))
-        public=[r for r in rows if r.get('task') in (four.TASK,'Word Art')]
-        if public:decision['public_scoring']=scoring(public)
+        if info.get('profiles'):
+            decision['scoring_scope']='见 assessment，短题、区分题、留出棋局和独立首猜分开判定'
+            if not code:decision['next_step']='按型号查看 assessment 和 conditions.csv，核对未交付与公开基线。'
+        else:
+            decision.update(scoring(rows))
+            public=[r for r in rows if r.get('task') in (four.TASK,'Word Art')]
+            if public:decision['public_scoring']=scoring(public)
         checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
@@ -772,7 +832,7 @@ def main():
         cmd.add_argument('--fit-budget',action='store_true',help='区分题仅选历史有效作答均在当前预算内的局面')
         cmd.add_argument('--reference')
         cmd.add_argument('--baseline')
-        cmd.add_argument('--sample',type=int,default=3)
+        cmd.add_argument('--sample',type=int,default=None,help='每型号公开题总数，常规分阶段默认 5，独立公开题默认 3')
         cmd.add_argument('--with-challenge',action='store_true')
         cmd.add_argument('--evidence',type=Path)
         cmd.add_argument('--stratify',action='store_true',help='显式题库也按公开原答分层')
@@ -780,6 +840,7 @@ def main():
     if a.cmd in ('plan','live') and a.stage=='suite' and (a.caps is not None or a.efforts is not None):
         raise ValueError('上限或档位实验请使用单阶段 public 或 recheck。')
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
+    if a.cmd=='inventory' and a.sample is None:a.sample=3
     if getattr(a,'directional',False) or getattr(a,'low_cost',False):
         if a.panel!='contrast-four':raise ValueError('方向和成本筛选仅适用于 contrast-four。')
         if a.directional and a.stage!='suite':raise ValueError('双向对照请用 suite。')
@@ -816,6 +877,7 @@ def main():
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
         if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.PANELS else DEFAULT_STAGES
+        if a.sample is None:a.sample=5 if a.stage=='suite' and progressive(a) else 3
         if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
         if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')
         if a.cmd=='start':

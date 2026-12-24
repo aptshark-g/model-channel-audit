@@ -92,7 +92,10 @@ def run(a,task_context,credential):
         endpoint=connect.normalize(target,a.api) if target else None
         if binding and connect.normalize(binding,a.api)==endpoint:
             a.model=a.model or os.environ.get('MODEL_AUDIT_MODEL')
-        if a.model:connect.model_ids(a.model)
+        if a.model:
+            models=connect.model_ids(a.model)
+            if a.intent!='models':
+                data['default_profiles']=[panels.capability_plan(model,5,210)[3] for model in models]
         source='context' if bound else a.credential
         if 'MODEL_AUDIT_API_KEY' in os.environ:
             if not endpoint or source not in ('auto','env'):raise ValueError()
