@@ -79,6 +79,7 @@ def run(a,task_context,credential):
         return code
     try:
         data['panel_counts']=dict(Counter(v['panel'] for v in panels.load().values()))
+        data['paired_counts']=dict(Counter(v['panel'] for v in panels.paired_data().values()))
         data.update(public_cases=len(prepare.bundled().items),executor=checkpoint.versions()['executor'][:16])
     except (OSError,ValueError,KeyError,RuntimeError):
         return finish(8,'reload_skill','安装不完整或题库校验失败，请重新加载并核对实际安装路径。')

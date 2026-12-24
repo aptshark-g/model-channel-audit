@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse
 from itertools import combinations
-from panels import PANELS,load,metadata,pick
+from panels import PANELS,load,metadata,pick,paired_data
 from report import csvfile
 
 MODELS=['claude-fable-5-1','claude-fable-5-2','claude-opus-5-5']
@@ -40,6 +40,7 @@ def reverse_index(model):
 
 def export(out,model=None):
     from report import ROOT
+    from prepare import model_match
     if ROOT==out.resolve() or ROOT in out.resolve().parents:raise ValueError('请使用 Skill 外的新目录。')
     out.mkdir(parents=True,exist_ok=False)
     details=[]
@@ -78,6 +79,14 @@ def export(out,model=None):
                         '参考输出最大值':v.get('ref_output_max',v['public_ct']),'参考耗时最大秒':v.get('ref_duration_max',v['public_s']),
                         '历史同时覆盖8192及210秒的份数':v.get('joint_covered',int(v['public_ct']<=8192 and v['public_s']<=210)),
                         '参考对局号':v['ref_games'],'对照对局号':v.get('baseline_games'),'定位':v['locator'],'原题链接':v['url']})
+    paired=[]
+    for h,d in paired_data().items():
+        for panel,g in [(d['panel'],d['groups']),('study-four',d['isolated'])]:
+            for name,group in g.items():
+                if model and not model_match(model,name):continue
+                paired.append(dict(panel=panel,case='K'+h[:16],model=name,reference_sha=h,board_sha=d['board_sha'],
+                    locator=d['locator'],valid=len(group['valid']),episodes=','.join(str(r[0]) for r in group['valid'])))
+    csvfile(out/'paired-inventory.csv',paired,'panel case model reference_sha board_sha locator valid episodes'.split())
     for name,rows in [('models',summary),('pairs',pairs),('evidence',details)]:
         csvfile(out/(name+'.csv'),rows)
     csvfile(out/'episodes.csv',reverse_index(model),

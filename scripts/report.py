@@ -116,6 +116,7 @@ def summary(rr):
     hits=sum(r.get('grade')=='correct' for r in delivered)
     core=[r for r in objective if r.get('stratum') in ('contrast','stable') and (r.get('public_exact') or r.get('capability_phase')=='screen' and r.get('ref_rate',0)>=.8)
           and r.get('public_model') and r.get('model') and model_match(r['model'],r['public_model'])]
+    core=[r for r in core if r.get('independent_position',True)]
     retained=sum(r.get('verdict')=='complete' and r.get('grade')=='correct' for r in core)
     a=dict(n=len(rr),cancelled=v['cancelled'],eligible=total,http200=codes[200],complete=len(ok),
            delivery_pct=round(100*len(ok)/total,2) if total else None,correct=grades['correct'],rated=rated,
@@ -127,6 +128,9 @@ def summary(rr):
            usage_unknown=sum(r.get('usage')is None for r in ok),outcomes=json.dumps(v,ensure_ascii=False),http_codes=json.dumps(dict(codes)))
     a.update(scoring(rr))
     a['refusals']=v['refusal']
+    positions=[r for r in rr if r.get('independent_position')]
+    a.update(independent_positions=len(positions),mirror_checks=sum(r.get('independent_position') is False for r in rr),
+             position_accuracy_pct=scoring(positions)['accuracy_pct'])
     a.update(objective=len(objective),objective_delivered=len(delivered),objective_hits=hits,
              delivered_accuracy_pct=round(100*hits/len(delivered),2) if delivered else None,
              e2e_pct=round(100*hits/len(objective),2) if objective else None,
@@ -172,7 +176,9 @@ def compare(rows):
     pairs=defaultdict(dict)
     for r in rows:
         if r.get('stage') not in ('roles','history','long','protocol','dialog','speed','quick') or not r.get('pair'):continue
-        key=(r['model'],r['endpoint'],r['stage'],r['pair'],r.get('repeat',1),r.get('cohort'),r.get('executor'),r.get('bank_sha'),r.get('timeout_s'))
+        if any(r.get(k) is None for k in ('executor','bank_sha','repeat_count','timeout_s','api','effort','cap')):continue
+        key=(r['model'],r['endpoint'],r['stage'],r['pair'],r.get('repeat',1),r.get('cohort'),
+             r['executor'],r['bank_sha'],r['timeout_s'],r['repeat_count'],r['api'],r['effort'],r['cap'],r.get('batch'))
         pairs[key][r['variant']]=r
     for key,g in pairs.items():
         for left,right in [('N','H'),('H','M'),('S','L'),('H-S','H-J'),('N-S','N-J'),('JSON','SSE'),('flat','roles')]:
@@ -237,11 +243,11 @@ def write(out,rows,title):
     comparisons=[]
     controls={}
     for r in rows:
-        if not r.get('batch') or not r.get('payload'):continue
+        if any(r.get(k) is None for k in ('batch','payload','executor','bank_sha','timeout_s','repeat_count','api','effort','cap','mode')):continue
         key=tuple(r.get(k) for k in ('executor','bank_sha','timeout_s','repeat_count','batch','endpoint','stage','case','payload','api','mode','cap','effort','repeat','variant'))
         first=controls.setdefault(key,r)
         if first['model']==r['model']:continue
-        entry=dict(payload=r['payload'],case=r.get('case'),stratum=r.get('stratum'))
+        entry={k:r.get(k) for k in ('payload','case','stratum','board_sha','position_first','independent_position','executor','bank_sha','cap','timeout_s','repeat_count','api','mode','effort')}
         for prefix,attempt in [('a',first),('b',r)]:
             for k in ('model','id','sec','verdict','grade','answer','rid'):entry[prefix+'_'+k]=attempt.get(k)
         entry['both_scorable']=first['scorable'] and r['scorable']
@@ -282,14 +288,15 @@ def write(out,rows,title):
     csvfile(out/'pairs.csv',pairs,None if pairs else ['pair','contrast','both_complete'])
     csvfile(out/'issues.csv',[r for r in rows if r['flags'] or r.get('grade')=='review'],cols)
     csvfile(out/'conditions.csv',[r for r in rows if r.get('public_step_s') or r.get('panel')=='verify-art'],
-            'id model case panel capability_phase weak_peers eligible_peers peer_mean peer_gap input_p90 output_p90 seconds_p90 answer_rule board_sha gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
+            'id model case panel capability_phase weak_peers eligible_peers peer_mean peer_gap input_p90 output_p90 seconds_p90 answer_rule board_sha position_first independent_position study_scope gold_columns random_legal_pct ref_output_p50 ref_output_p90 ct_vs_p50 ct_vs_p90 direction reference_sha payload request_sha executor bank_sha module_version game_version api mode effort cap timeout_s repeat repeat_count public_step_s public_game_s matched_parameters unknown_parameters conflicts comparability control_policy public_model ref_attempts ref_exclusions ref_games ref_hits ref_n ref_input_tokens ref_output_min ref_output_max ref_duration_min ref_duration_max cap_covered time_covered joint_covered budget_coverage_pct budget_warning baseline_model baseline_games baseline_hits baseline_n verdict delivered format_ok scorable grade reason_frames rt ct flags rid url locator'.split())
     csvfile(out/'comparison.csv',rows,'id model task source_id panel stratum ref_hits ref_n ref_rate baseline_model baseline_hits baseline_n baseline_rate peer_count reference_rule rate_gap difficulty_proxy target public_model public_answer public_action public_first public_total public_finish game_version module_version role round public_exact answer same_answer difference grade error_pp verdict sec public_s time_ratio pt public_pt ct public_ct rt public_rt input_chars nmsg api mode cap effort notes reference_scope rid url locator payload reference_sha matched_case public_text visible_text'.split())
     source_rows=[dict(id=r['id'],model=r['model'],endpoint=r.get('endpoint'),url=r.get('url') or '本地自拟或参考目录',locator=r.get('locator') or r.get('source_id')) for r in rows]
     report=Template((ROOT/'assets'/'report.html').read_text())
     diagnosis=table(decisions,dict(id='编号',model='型号',status='HTTP',error_code='错误码',cause='证据说明',flags='核查项',action='策略',next_step='建议',rid='请求 ID',body_request_ids='错误体 ID',route_group='回报分组')) if decisions else '未发现交付或核对异常。'
     quality=dict(direction='方向',model='型号',panel='题集',answer_rule='判分',api='接口',mode='传输',cap='上限',timeout_s='超时秒',scoring_status='客观题判分',scorable='可评分',accuracy_pct='有效答案正确率 %',stratum='分层',n='记录',delivery_pct='完整交付 %',objective='客观题',objective_delivered='完整客观题',
                  objective_hits='命中',pending_review='待核',delivered_accuracy_pct='交付后命中 %',e2e_pct='端到端命中 %',
-                 core_n='核心观测',retention_pct='核心保留 %',unknown='回执未知')
+                 refusals='拒答',independent_positions='独立局面',mirror_checks='重复局面',
+                 position_accuracy_pct='独立局面有效命中 %',core_n='核心观测',retention_pct='核心保留 %',unknown='回执未知')
     catalogue=''
     if (out/'catalogue.json').is_file():
         data=json.loads((out/'catalogue.json').read_text())

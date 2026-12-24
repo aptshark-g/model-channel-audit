@@ -1061,6 +1061,64 @@ def test_recency(tmp):
     require(digest!=changed and [m['id'] for m,b in jobs[-2:]]==[m['id'] for m,b in other[-2:]],'bind dates, preserve holdouts')
 
 
+def test_budget_probe(tmp):
+    import panels
+    url='https://example.invalid/v1/chat/completions'
+    models=['claude-fable-5-1','claude-fable-5-2']
+    ids='K9354274c97e7ccc4,K6b141c5ea5cb8c1e,Ka66b2006186ee25f'
+    opts=['--endpoint',url,'--model',','.join(models),'--panel','standard-four','--cap','512','--fit-budget']
+    picked=opts+['--mirror-pairs','--ids',ids]
+    secret=secrets.token_hex(24)
+    terminal=dict(endpoint=url,sec=1,status=200,verdict='length_empty',visible_text='',finish='length')
+    done=terminal|dict(verdict='complete',visible_text='Final Answer: 0',finish='stop')
+    def invoke(args):
+        with patch.object(sys,'argv',['audit',*args]),redirect_stdout(StringIO()) as log:
+            code=audit.main()
+        return code,log.getvalue()
+    def reject(args):
+        try:invoke(['plan','suite',*args])
+        except ValueError:return
+        raise AssertionError('invalid plan')
+    with patch.dict(os.environ,{},clear=True),patch.object(audit.time,'sleep'):
+        plans=['plan','suite']
+        _,preview=invoke(plans+opts+['--sample','10'])
+        require("'independent_available': 5" in preview and "'available': 8" in preview,'five distinct positions')
+        reject(opts+['--ids',ids])
+        reject(opts+['--contrast-only'])
+        reject(opts+['--cap','1'])
+        reject(opts+['--panel','holdout-four'])
+        _,both=invoke(plans+picked+['--budget-probe'])
+        require(all(v in both for v in ('192/192','58/58','22/22','11/11','65/65','31/31','3072')),'public references and total cap')
+        preview_hash=both.strip().split()[-1]
+        require(preview_hash!=invoke(plans+picked)[1].strip().split()[-1],'budget probe bound to consent')
+        output=tmp/'probe'
+        live=['live','suite',*picked,'--budget-probe','--send',preview_hash,'--out',str(output)]
+        env=dict(MODEL_AUDIT_API_KEY=secret,MODEL_AUDIT_ENDPOINT=url)
+        with patch.dict(os.environ,env),patch.object(audit,'request',side_effect=[terminal,terminal|dict(
+                verdict='length_partial',visible_text='partial')]) as send:
+            require(invoke(live)[0]==3 and send.call_count==2,'no spending after failed pilot')
+            left,right=[call.args[1] for call in send.call_args_list]
+            require(left['messages']==right['messages'] and [left['model'],right['model']]==models,'same paid pilot')
+        d=json.loads((output/'decision.json').read_text())
+        require(d['reason']=='budget_probe_exhausted' and d['skipped']==len(d['unattempted'])==4,'unattempted receipts')
+        with patch.dict(os.environ,env),patch.object(audit,'request',side_effect=AssertionError('resume bypass')):
+            require(invoke(live+['--resume'])[0]==3,'resume respects pilot')
+        with patch.object(audit,'ask',return_value='yes'),patch.object(audit,'dialog',return_value=secret) as hidden,\
+             patch.object(audit,'discover',return_value={'models':models}),patch.object(audit,'request',return_value=terminal) as send:
+            args=['start',*picked,'--credential','dialog','--out',str(tmp/'fixed')]
+            require(invoke(args)[0]==0 and hidden.call_count==1 and send.call_count==6,'fixed authorization')
+            require(all(c.args[1]['max_tokens']==512 for c in send.call_args_list),'guided cap')
+        with patch.dict(os.environ,env),patch.object(audit,'request',side_effect=[terminal,done]+[done]*4) as send:
+            require(invoke(live[:-1]+[str(tmp/'continue')])[0]==0 and send.call_count==6,'one success permits remainder')
+        study=opts[:4]+['--panel','study-four','--sample','10']
+        held=opts[:4]+['--panel','holdout-four','--sample','6']
+        require("'independent_available': 4" in invoke(plans+study)[1],'isolated exploratory set')
+        require("'independent_selected': 6" in invoke(plans+held)[1],'shared validation set')
+        records=panels.paired_data()
+        require(any(rate<1 for d in records.values() if d['panel']=='holdout-four' for rate in panels.rates(d).values()),
+                'retain failed public observations')
+
+
 def test_recordings(tmp):
     import recording
     run=tmp/'raw'
@@ -1240,6 +1298,7 @@ def run():
         tmp=Path(tmp)
         test_recency(tmp)
         test_adaptive(tmp)
+        test_budget_probe(tmp)
         if os.name=="posix":test_recordings(tmp)
         test_progression(tmp)
         test_facts(tmp)
@@ -1263,7 +1322,7 @@ def run():
             if mode=='quick':require(all(len(b['messages'])==1 and v['input_chars']<100 for v,b in jobs),'quick scope')
             if mode=='quick':
                 require(jobs[0][1]['messages']==jobs[1][1]['messages'] and len(list(report.compare(
-                    [m|dict(model=a.model,endpoint='mock',verdict='complete') for m,b in jobs])))==1,'quick pair')
+                    [m|dict(model=a.model,endpoint='mock',verdict='complete',executor='v',bank_sha='b') for m,b in jobs])))==1,'quick pair')
             a.endpoint='https://example.invalid/v1/chat/completions'
             require(audit.plan(a)[2]!=sig,'destination')
             a.endpoint=None
@@ -1282,14 +1341,17 @@ def run():
         row=jobs[1][0]|dict(model='demo',endpoint='https://example.invalid/v1/chat/completions',status=200,verdict='complete',visible_text='{"guess":"TENT"}',sec=1)
         audit.grade(row,jobs[1][1])
         require(row['grade']=='correct','public answer is not gold')
+        row.update(executor='v',bank_sha='b',timeout_s=100,repeat_count=1)
         require(not list(compare.paired([row],[row|dict(api='responses')])),'API mismatch')
         require(len(list(compare.paired([row],[row|dict(cap=7)])))==0,'cap mismatch')
+        legacy={k:v for k,v in row.items() if k not in ('executor','bank_sha','repeat_count','timeout_s')}
+        require(not list(compare.paired([legacy],[legacy|dict(sec=2)])),'unverified versions')
         require(len(list(compare.paired([row],[row|dict(sec=2)])))==1,'matched inputs')
         require(next(compare.enrich([row],b.items))['matched_case']==row['case'],'match by hash')
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

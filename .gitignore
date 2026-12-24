@@ -35,6 +35,7 @@
 !/scripts/local_input.py
 !/assets/kaggle-observations.json
 !/assets/kaggle-panels.json
+!/assets/kaggle-paired.json
 !/references/validation.md
 !/scripts/panel_inventory.py
 !/scripts/panels.py

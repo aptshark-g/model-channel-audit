@@ -12,6 +12,10 @@
 
 Agent 依据 discovery.csv 和实际答卷[主动找题与续测](references/discovery.md)。宿主负责公开检索，执行器离线核对候选、去重、冻结计划，按累计请求数、输出上限和输入字节限制下一轮。金额预算还需核实费率。followup.csv 将探索与独立验证分开，不能用来认证后端身份。
 
+## 同题预算和验证
+
+多型号同题预算不确定时，优先预览 suite --budget-probe，首题各测一次，若全部触顶且无最终答案就暂停余题。用户明确授权固定全量时按原计划。用 standard-four 诊断低上限，用 study-four 与 holdout-four 分开探索与留出验证。默认去重镜像，按需显式选镜像对照。见[预算预检及自选题号](references/validation.md#同题预算预检和镜像对照)。
+
 ## 私有响应取证
 
 在 macOS 和 Linux 默认保留每笔原始响应体，可能含推理片段、错误详情及敏感信息。不要上传批次目录。用 --no-raw 禁用，详见[本地重放与拒答](references/stages.md#原始响应与离线重放)。用 python3 scripts/audit.py replay --from-run 本地批次目录 离线检查，无模型请求。

@@ -127,6 +127,8 @@ def experiment_plan(a):
 
 def plan(a):
     if a.stage=='followup':return adaptive.plan(a)
+    if a.stage=='public' and a.ids and getattr(a,'panel',None) in panels.ALL and a.sample not in (None,len(a.ids.split(','))):
+        raise ValueError('题号数与指定样本数不符。')
     if getattr(a,'caps',None) is not None or getattr(a,'efforts',None) is not None:
         return experiment_plan(a)
     lib=local() if a.stage in ('quick','speed','svg') else selected_catalog(a)
@@ -141,15 +143,20 @@ def plan(a):
     sampling=None
     descriptions={}
     pairs={}
-    extended=getattr(a,'panel',None) in panels.PANELS
+    extended=getattr(a,'panel',None) in panels.ALL
     if getattr(a,'capability',None):
         lib,chosen,descriptions,sampling=a.capability
         extended=True
     elif extended:
         lib,chosen,descriptions,sampling=panels.plan(a)
     elif a.stage=='public' and getattr(a,'paired_models',None):
-        pairs,sampling=selection.paired(lib,a.paired_models,a.sample,a.baseline,a.contrast_only)
+        pairs,sampling=selection.paired(lib,a.paired_models,50 if a.ids else a.sample,a.baseline,a.contrast_only)
         chosen=list(pairs)
+        if a.ids:
+            requested=a.ids.split(',')
+            if len(set(requested))!=len(requested) or not set(requested)<=pairs.keys():raise ValueError('自选题不满足同题条件。')
+            chosen=requested
+            sampling.update(requested=len(chosen),shortfall=0,actual={k:pairs[k][1] for k in chosen})
     elif a.stage in ('public','protocol') and (not BANK or getattr(a,'stratify',False) or getattr(a,'evidence',None)):
         anchor=getattr(a,'reference',None) or a.model
         baseline=getattr(a,'baseline',None)
@@ -177,7 +184,7 @@ def plan(a):
     for rep in range(1,a.repeat+1):
         for case in (reversed(chosen) if a.stage=='speed' and rep%2==0 else chosen):
             v=lib[case].copy()
-            if a.ids and a.stage!='recheck' and case not in (list(lib) if a.stage=='svg' else select(a.stage,a.model)):raise ValueError('题号不属于指定阶段')
+            if a.ids and not extended and not pairs and a.stage!='recheck' and case not in (list(lib) if a.stage=='svg' else select(a.stage,a.model)):raise ValueError('题号不属于指定阶段')
             if v.get('mode')=='native':raise ValueError('原生协议旧样本仅供离线参考')
             msgs=[dict(role='user',content='逐字复制以下单行，不要引号和解释。\n'+v['target'])] if case=='COPY-64' else messages(v)
             mode=v.get('mode','SSE') if a.mode=='auto' else a.mode
@@ -329,6 +336,8 @@ def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+    if info.get('probe_count'):
+        print('预算预检包含在总数中。先发同题各一笔，全部触顶且没有最终答案时停止后续请求。')
     if info.get('followup'):
         f=info['followup']
         print(f['advice']['advice'],'入选',f['selected'],'/ 期望',f['requested'])
@@ -474,7 +483,11 @@ def progressive(a):
 def suite_plan(a):
     models=model_ids(a.model)
     if not a.stages:a.stages=DEFAULT_STAGES
-    if getattr(a,'panel',None) in panels.PANELS:
+    probe=getattr(a,'budget_probe',False)
+    if probe and (len(models)<2 or a.stages!='public' or a.repeat!=1 or not
+                  (getattr(a,'paired',False) or getattr(a,'contrast_only',False) or getattr(a,'panel',None) in panels.ALL)):
+        raise ValueError('预算预检仅用于多型号同题 suite public，每题各测一次。')
+    if getattr(a,'panel',None) in panels.ALL:
         if a.stages!='public':raise ValueError('扩展题库只允许 public。')
         if len(models)>1:a.paired_models=models
     elif getattr(a,'paired',False) or len(models)>1 and getattr(a,'contrast_only',False):
@@ -498,6 +511,16 @@ def suite_plan(a):
             meta['id']=f"m{index}-{meta['id']}"
             jobs.append((meta,body))
     if len(jobs)>100:raise ValueError('多型号合计超过 100 笔，请拆批')
+    if probe:
+        size=len(models)
+        width=len(jobs)//size
+        chunks=[jobs[j*width:(j+1)*width] for j in range(size)]
+        order=[(m['payload'],m['cap'],m['mode'],m['api'],m['effort']) for m,_ in chunks[0]]
+        if not width or len(jobs)!=width*size or any(
+                [(m['payload'],m['cap'],m['mode'],m['api'],m['effort']) for m,_ in chunk]!=order for chunk in chunks):
+            raise ValueError('不同型号题面或请求参数不一致，无法预检。')
+        jobs=[job for group in zip(*chunks,strict=True) for job in group]
+        info['probe_count']=size
     if profiles:
         info['profiles']=profiles
         info['skipped_stages']=['public'] if not any(p['selected'] for p in profiles.values()) else []
@@ -509,9 +532,9 @@ def suite_plan(a):
 def single_suite(a):
     stages=stages_for_suite(a.stages)
     if getattr(a,'contrast_only',False) and stages!=['public']:raise ValueError('仅区分题模式请指定 --stages public。')
-    extended=getattr(a,'panel',None) in panels.PANELS
+    extended=getattr(a,'panel',None) in panels.ALL
     paired_only=(extended or getattr(a,'paired_models',None)) and stages==['public']
-    if a.ids is not None or (a.cap is not None or a.repeat!=1 or a.mode!='auto') and not paired_only or BANK:
+    if (a.ids is not None or a.cap is not None or a.repeat!=1 or a.mode!='auto') and not paired_only or BANK:
         raise ValueError('自选题号、题库、上限、协议和重复次数请按单阶段运行')
     jobs=[]
     skipped=[]
@@ -532,7 +555,7 @@ def single_suite(a):
             continue
         opts=argparse.Namespace(**vars(a))
         opts.stage=stage
-        opts.ids=None
+        if not paired_only:opts.ids=None
         if stage=='public' and profile:
             opts.capability=capability
             opts.cap=profile['public_cap']
@@ -668,6 +691,7 @@ def interactive(a,context_key=None):
            f"\n最多 {len(jobs)} 笔，输入 {info['input_bytes']} 字节，合计输出上限 {info['output_cap']} tokens。"
            "\n服务方可能收费。确认运行？")
     label+='\n响应原文仅本机私有保存，可能含敏感内容。' if info['save_responses'] else '\n原文保存已关闭。'
+    if info.get('probe_count'):label+='\n首题各测一次，均触顶且无最终答案时暂停余题。'
     if not window:label+="终端请键入 yes。"
     if info.get('profiles'):
         label+='\n短题阶段有完整交付后继续同型号公开题，缺额不补。\n'+'\n'.join(profile_line(m,p) for m,p in info['profiles'].items())
@@ -717,6 +741,16 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
     def deadline(sig,frame):raise TimeoutError()
     try:
         for i,(meta,body) in enumerate(jobs[offset:],offset):
+            if i==info.get('probe_count') and any(r.get('verdict')=='unknown' for r in rows):
+                reason='budget_probe_unknown'
+                code=3
+                break
+            if i==info.get('probe_count') and all(
+                    r.get('verdict') in ('length_empty','length_partial') and
+                    not (r.get('task')==four.TASK and four.FINAL.search(r.get('visible_text',''))) for r in rows):
+                reason='budget_probe_exhausted'
+                code=3
+                break
             if info.get('profiles') and i and jobs[i-1][0]['stage']!=meta['stage']:
                 previous=jobs[i-1][0]
                 if previous['requested_model']==body['model'] and previous['stage'] in ('quick','speed'):
@@ -782,6 +816,11 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
             decision['assessment']=list(progression(rows,info['profiles']))
             if reason.endswith('_no_delivery'):
                 decision.update(action='stop',cause='上一短题阶段无完整交付',next_step='先核对截断、协议和预算，后续阶段未发出。')
+        if reason=='budget_probe_unknown':
+            decision.update(action='stop',cause='预检缺少回执',next_step='核实在途请求，禁止自动补发。')
+        if reason=='budget_probe_exhausted':
+            decision.update(action='stop',cause='首题所有型号均触顶且无最终答案',
+                            next_step='暂停余题，不自动重发或扩费。另获授权后按单变量复核输出上限。')
         if reason=='interrupted':decision.update(action='stop',next_step='执行中断，核对检查点后再决定是否续跑。')
         if code==130:
             decision.update(action='stop',next_step='用户中止，无自动重试。')
@@ -797,6 +836,7 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
         if not code:
             decision['discovery']=[dict(model=model,**adaptive.guidance([r for r in rows if r['model']==model]))
                                    for model in sorted({r['model'] for r in rows})]
+        decision['unattempted']=[m['id'] for m,_ in jobs[len(rows):]]
         checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
@@ -820,6 +860,9 @@ def main():
     listing.add_argument('--credential',choices=SOURCES,default='auto')
     guided=sub.add_parser('start')
     guided.add_argument('--stages')
+    guided.add_argument('--cap',type=int)
+    guided.add_argument('--ids')
+    guided.add_argument('--timeout',type=int,default=210)
     guided.add_argument('--model')
     guided.add_argument('--endpoint')
     guided.add_argument('--credential',choices=SOURCES,default='auto')
@@ -862,6 +905,8 @@ def main():
     for name in ('start','plan','live','inventory'):
         cmd=sub.choices[name]
         if name!='inventory':
+            cmd.add_argument('--budget-probe',action='store_true',help='同题先各一笔，均触顶且无答案时停止')
+            cmd.add_argument('--mirror-pairs',action='store_true',help='保留镜像一致性对照，不计为独立局面')
             cmd.add_argument('--no-raw',action='store_true',help='禁用本机私有响应原文，无法重放')
             cmd.add_argument('--speed-repeat',type=int,choices=range(1,11),default=1)
             cmd.add_argument('--extra-svg',action='store_true')
@@ -876,7 +921,7 @@ def main():
             cmd.add_argument('--directional',action='store_true',help='按 A 强、B 强和双方稳定三组取同题，不跨组补齐')
             cmd.add_argument('--low-cost',action='store_true',help='按公开输入输出和耗时 P90 取低成本区分题')
         cmd.add_argument('--contrast-only',action='store_true',help='只选参考与对照均有重复观测的区分题，缺额不补')
-        cmd.add_argument('--panel',choices=('main','reserve')+panels.PANELS)
+        cmd.add_argument('--panel',choices=('main','reserve')+panels.ALL)
         cmd.add_argument('--single-gold',action='store_true',help='区分题只取唯一最优列')
         cmd.add_argument('--fit-budget',action='store_true',help='区分题仅选历史有效作答均在当前预算内的局面')
         cmd.add_argument('--reference')
@@ -904,16 +949,23 @@ def main():
         raise ValueError('上限或档位实验请使用单阶段 public 或 recheck。')
     if a.cmd=='doctor':return doctor.run(a,task_context,credential)
     if a.cmd=='inventory' and a.sample is None:a.sample=3
+    if getattr(a,'budget_probe',False) and a.stage!='suite':raise ValueError('预算预检需要多型号 suite。')
+    if getattr(a,'mirror_pairs',False) and a.panel not in ('standard-four','study-four'):
+        raise ValueError('镜像对照需使用 standard-four 或 study-four。')
     if getattr(a,'directional',False) or getattr(a,'low_cost',False):
+        if a.ids:raise ValueError('自动排序不能与自选题混用。')
         if a.panel!='contrast-four':raise ValueError('方向和成本筛选仅适用于 contrast-four。')
         if a.directional and a.stage!='suite':raise ValueError('双向对照请用 suite。')
     if getattr(a,'paired',False) and a.stage!='suite':raise ValueError('多型号同题复核请选择 suite。')
     if getattr(a,'skip_uncertain',False) and not a.resume:raise ValueError('仅续跑可确认跳过未知请求')
     BANK=a.bank.expanduser().resolve() if getattr(a,'bank',None) else None
-    if getattr(a,'panel',None) in panels.PANELS:
-        if a.cmd=='inventory' or a.stage not in ('suite','public') or BANK or a.reference or a.evidence or a.with_challenge or a.stratify or a.ids:
+    if getattr(a,'panel',None) in panels.ALL:
+        if a.cmd=='inventory' or a.stage not in ('suite','public') or BANK or a.reference or a.evidence or a.with_challenge or a.stratify:
             raise ValueError('扩展题库仅接受 public 或 suite public。不可替换样本或参考型号。')
-        if a.panel!='contrast-four' and (a.baseline or a.contrast_only or a.single_gold or a.fit_budget):
+        if a.panel in panels.STUDIES and (a.effort not in ('auto','default') or getattr(a,'efforts',None)):
+            raise ValueError('本组仅验证默认档位。')
+        if a.panel in panels.STUDIES and a.timeline:raise ValueError('本组没有日期索引，不能声明近期结果。')
+        if a.panel not in ('contrast-four','standard-four','study-four') and (a.ids or a.baseline or a.contrast_only or a.single_gold or a.fit_budget):
             raise ValueError('留出集不能按结果、预算或对照筛选。')
         if a.baseline and not valid_model(a.baseline):raise ValueError('无效对照型号。')
     elif getattr(a,'fit_budget',False) or getattr(a,'single_gold',False):
@@ -939,16 +991,17 @@ def main():
         if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
             if binding and normalize(binding,a.api)==a.endpoint:a.model=os.environ['MODEL_AUDIT_MODEL']
-        if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.PANELS else DEFAULT_STAGES
+        if a.stage=='suite' and a.stages is None:a.stages='public' if a.contrast_only or a.panel in panels.ALL else DEFAULT_STAGES
         if any(v is not None for v in (a.public_cap,a.holdouts,a.min_gap_pp)):
             if a.stage!='suite' or not progressive(a):
                 raise ValueError('分阶段参数要求 suite 含 quick 后接 public，且不另选面板或对照。')
         if a.stage!='followup' and (a.timeline is not None or a.as_of is not None or a.window_days is not None):
             if not a.timeline or not a.as_of:raise ValueError('日期核对必须同时指定 --timeline 和 --as-of。')
-            if not (a.panel in panels.PANELS or a.stage=='suite' and progressive(a)):
+            if not (a.panel in panels.ALL or a.stage=='suite' and progressive(a)):
                 raise ValueError('日期核对仅支持分阶段 suite 或扩展面板。')
             a.windows=recency.Windows(a.timeline,a.as_of,a.window_days if a.window_days is not None else 30)
-        if a.sample is None:a.sample=5 if a.stage=='suite' and progressive(a) else 3
+        if a.sample is None:
+            a.sample=len(a.ids.split(',')) if a.ids else 5 if a.stage=='suite' and progressive(a) else 3
         if a.stage!='suite' and a.speed_repeat!=1:raise ValueError('单独测速请使用 --repeat')
         if a.extra_svg and a.stage not in ('suite','svg'):raise ValueError('扩展绘图仅适用于 svg')
         if a.cmd=='start':

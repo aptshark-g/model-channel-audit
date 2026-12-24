@@ -21,6 +21,7 @@ def paired(left,right):
         g=defaultdict(list)
         for r in rows:
             if not r.get('payload') or not r.get('mode') or not r.get('cap'):continue
+            if any(r.get(k) in (None,'') for k in ('executor','bank_sha','repeat_count','timeout_s','api','effort','include_usage')):continue
             g[signature(r)].append(r)
         return g
     a,b=groups(left),groups(right)
@@ -28,7 +29,7 @@ def paired(left,right):
         for n,(x,y) in enumerate(zip(a[key],b[key]),1):
             both=x.get('verdict')==y.get('verdict')=='complete'
             row=dict(payload=key[0],mode=key[1],cap=key[2],effort=key[3],include_usage=key[4],api=key[5],
-                     occurrence=n,both_complete=both,same_model=x.get('model')==y.get('model'))
+                     executor=key[6],bank_sha=key[7],timeout_s=key[8],repeat_count=key[9],occurrence=n,both_complete=both,same_model=x.get('model')==y.get('model'))
             for prefix,r in [('a',x),('b',y)]:
                 for k in ['id','endpoint','model','rid','at','status','grade','verdict','first','sec','pt','ct','rt','answer']:
                     row[prefix+'_'+k]=r.get(k)
@@ -83,7 +84,7 @@ def main():
         print('输入匹配',sum(bool(x.get('matched_case')) for x in data),'/',len(left))
     else:
         right=list(readlog(a.other));matches=list(paired(left,right))
-        if not matches:raise SystemExit('没有同输入、协议、输出上限和档位的样本，不自动放宽配对')
+        if not matches:raise SystemExit('没有版本、重复数、超时、输入及请求参数均已知且匹配的样本，未放宽配对')
         dest=newdir(a.out)
         csvfile(dest/'matched.csv',matches)
         print('同条件配对',len(matches),'双侧完整',sum(x['both_complete'] for x in matches),'未配对 A/B',len(left)-len(matches),len(right)-len(matches))

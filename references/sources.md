@@ -135,3 +135,11 @@ python3 -B "$S/scripts/audit.py" plan suite --stages public --paired --contrast-
 python3 -B "$S/scripts/prepare.py" facts --source "$CSV_OR_ZIP" --ids 1,2,3 --out "$BANK"
 python3 -B "$S/scripts/audit.py" plan facts --bank "$BANK" --model "$MODEL"
 ```
+
+## 成对复核补充集
+
+基于 Kaggle 发布的 [Four in a Row Gameplay v19](https://www.kaggle.com/datasets/kaggle/four-in-a-row-gameplay/versions/19)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 再分发节选及派生统计。保留原题，按前述本地求解器标记胜和负最优列。未收录推理文本。Kaggle 未对本工具背书。原包摘要见 four.ARCHIVE，补充数据摘要在 panels.paired_data 中校验。用 panel_inventory.py 导出 paired-inventory.csv 查看题号、原始对局号、定位和棋盘散列。
+
+- standard-four 是历史低上限诊断集。Fable 5.1、5.2 默认档各至少三份合格答卷，均命中唯一胜列或和列，每份历史输出至多 512。8 个完整题面对应 5 个去重局面，含两个空盘变体。按目标中较低的命中率与第三方命中率之差排序。即使最强差距也只有约 57.14 个百分点，未达到低命中对照不超过 40% 的要求。严格模式应返回空集。
+- holdout-four 先排除旧主集和扩展集出现过的棋盘及其镜像。按最优列数量、固定哈希顺序选 6 个新局面，每题最多 3 个并列最优列。只按资格和固定哈希取双方各 3 份有效答案，不按任何一方命中与否选题。共 36 份，保留公开错答。每份保留对局号、落子、输出、耗时与输入，答案分母已筛选，不能估计服务可靠性。
+- study-four 单独剔除上述留出对局和相同种子后，再按相同的标准档条件筛选。两型号共有 7 道题、4 个独立局面。留出与此探索集没有共同对局、种子或等价棋盘。旧题库和 standard-four 可能使用过相同对局的其他回合，因此隔离只对这次重新划分的两组成立。不能宣称对所有历史测试独立。相同目标词但图案不同的猜图仍不视为同题。

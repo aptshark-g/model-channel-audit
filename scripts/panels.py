@@ -48,6 +48,84 @@ def rates(d):
     return {m:sum(r[1] in d['answers'] for r in g['valid'])/len(g['valid']) for m,g in d['groups'].items()}
 
 
+STUDIES=('standard-four','study-four','holdout-four')
+ALL=PANELS+STUDIES
+
+
+@lru_cache(maxsize=1)
+def paired_data():
+    data=PATH.with_name('kaggle-paired.json').read_bytes()
+    four.check(sha(data)=='2c9c423f16423d1dbbcef433c6e8426b921fda4f5ebc709404ce6d42a246bf8a')
+    records=json.loads(data)
+    games=[set(),set()]
+    boards=[set(),set()]
+    for h,d in records.items():
+        board=four.position(d['opening'])
+        mirror='\n'.join(line[::-1] for line in board.splitlines())
+        four.check(h==sha(d['question'].encode()) and d['board_sha']==sha(min(board,mirror).encode())
+                   and '\n'+board+'\n' in d['question'])
+        values=[(s>0)-(s<0) if s!=-1000 else -2 for s in d['scores']]
+        four.check(len(values)==7 and d['answers']==[i for i,v in enumerate(values) if v==max(values)])
+        side=int(d['panel']=='holdout-four')
+        boards[side].add(d['board_sha'])
+        for group in (d['groups'] if side else d['isolated']).values():
+            games[side].update(r[0] for r in group['valid'])
+    four.check(not games[0]&games[1] and not boards[0]&boards[1])
+    return records
+
+
+def study_plan(a,models):
+    hold=a.panel=='holdout-four'
+    requested=a.ids.split(',') if a.ids else []
+    if requested and (hold or len(requested)!=len(set(requested))):
+        raise ValueError('不允许指定留出题或重复题号。')
+    pool=[]
+    for h,d in paired_data().items():
+        if (d['panel']=='holdout-four')!=hold:continue
+        if a.panel=='study-four':d=d|dict(groups=d['isolated'],panel=a.panel)
+        owners=[model_name(d,m) for m in models]
+        if None in owners:continue
+        if len(set(owners))!=len(models):raise ValueError('重复公开型号。')
+        peer=None
+        gap=0
+        if not hold:
+            if a.fit_budget and any(r[2]>(a.cap or 8192) or r[3]>a.timeout for m in owners for r in d['groups'][m]['valid']):continue
+            stats=rates(d)
+            if min(stats[m] for m in owners)<1:continue
+            peers=[m for m in stats if m not in owners and (not a.baseline or model_match(a.baseline,m))]
+            if a.baseline and len(peers)!=1:continue
+            if not peers:continue
+            peer=min(peers,key=lambda m:(stats[m],-len(d['groups'][m]['valid']),m))
+            if a.contrast_only and stats[peer]>.4:continue
+            gap=1-stats[peer]
+        pool.append((-gap,h,peer,d))
+    if not pool:raise ValueError('符合全部条件的同题交集为 0，未改阈值或换题。')
+    candidates={'K'+h[:16]:(h,peer,d) for _,h,peer,d in sorted(pool)}
+    count=len({d['board_sha'] for h,peer,d in candidates.values()})
+    limit=len(requested) or a.sample
+    allow=getattr(a,'mirror_pairs',False)
+    chosen={}
+    desc={}
+    seen={}
+    for key in requested or candidates:
+        if key not in candidates:raise ValueError('自选题缺少同型号公开证据，或未满足预算和对照条件。')
+        h,peer,d=candidates[key]
+        board=d['board_sha']
+        if board in seen and not allow:
+            if requested:raise ValueError('题目含镜像或同一局面，需显式 --mirror-pairs。')
+            continue
+        k,v=metadata(h,a.model,peer,a.cap or 8192,a.timeout,'fixed' if a.baseline else 'selected_by_outcome',d)
+        v.update(position_first=seen.setdefault(board,k),independent_position=seen[board]==k,
+                 study_scope='独立于 study-four，可能复用历史对局' if hold else '探索样本，不计为独立验证')
+        if not hold and v['baseline_rate']>.4:v['stratum']='stable'
+        chosen[k]=v|dict(_messages=one(d['question']))
+        desc[k]=v
+        if len(chosen)==limit:break
+    return chosen,list(chosen),desc,dict(panel=a.panel,models=models,requested=limit,available=len(pool),
+        independent_available=count,selected=len(chosen),independent_selected=len(seen),mirror_pairs=allow,
+        shortfall=limit-len(chosen),holdout=hold,fit_budget=a.fit_budget,baseline=a.baseline)
+
+
 def pick(panel,models,baseline=None,unique=False,fit=None):
     explore=panel==PANELS[0]
     if not explore and (baseline or fit):raise ValueError('留出题不按对照表现或预算二次筛选。')
@@ -75,8 +153,8 @@ def pick(panel,models,baseline=None,unique=False,fit=None):
     return [(h,peer) for _,h,peer in sorted(chosen.values())]
 
 
-def metadata(h,model,peer,cap,timeout,policy):
-    d=load()[h]
+def metadata(h,model,peer,cap,timeout,policy,d=None):
+    if d is None:d=load()[h]
     name=model_name(d,model)
     rows=d['groups'][name]['valid']
     eid,move,ct,secs,pt=rows[0]
@@ -96,7 +174,7 @@ def metadata(h,model,peer,cap,timeout,policy):
     else:
         v.update(url=ART+'?select='+str(eid)+'.json',round=d['round'],ref_n=1,ref_hits=int(move in d['answers']),
                  ref_rate=float(move in d['answers']),ref_games=str(eid),art_sha=d['art_sha'])
-    if d['panel']!=PANELS[0]:
+    if d['panel'] not in (PANELS[0],'standard-four','study-four'):
         v.update(stratum='holdout',reference_scope='独立留出，保留原答错误',control_policy='none',
                  comparability='按冻结顺序验证，不与区分题合并。首猜不同图案不可横向排名。')
     return key,v
@@ -159,6 +237,7 @@ def directional(a,models,fit):
 def plan(a):
     models=getattr(a,'paired_models',None) or [a.model]
     if not 1<=a.sample<=50:raise ValueError('样本数限 1–50。')
+    if a.panel in STUDIES:return study_plan(a,models)
     fit=(a.cap or 8192,a.timeout) if a.fit_budget else None
     directions={}
     low=getattr(a,'low_cost',False)
@@ -169,6 +248,13 @@ def plan(a):
         available=sum(c['available'] for c in directions.values())
     else:
         candidates=pick(a.panel,models,a.baseline,a.single_gold,fit)
+        if getattr(a,'ids',None):
+            requested=a.ids.split(',')
+            indexed={'K'+h[:16]:(h,m) for h,m in candidates}
+            if len(set(requested))!=len(requested) or not set(requested)<=indexed.keys():
+                raise ValueError('自选题不满足筛选条件或存在重复。')
+            candidates=[indexed[key] for key in requested]
+            a.sample=len(requested)
         if low:
             if a.panel!=PANELS[0]:raise ValueError('留出验证禁止按成本重选。')
             ranked=[(budget_rank(load()[h],models,a.cap or 8192,a.timeout),i,h,peer)
