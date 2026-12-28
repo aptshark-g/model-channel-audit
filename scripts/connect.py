@@ -45,10 +45,15 @@ def normalize(address,api=None):
     path=url.path.removesuffix('/')
     if path and (not re.fullmatch(r'(?:/[A-Za-z0-9._~-]+)+',path) or set(path.split('/'))&{'.','..'}):
         raise ValueError(invalid)
-    if not path:path='/v1'
-    if path.endswith('/v1'):path+=ROUTES[api or 'chat']
+    if not path:path='/v1beta' if api=='gemini' else '/v1'
+    if path.endswith('/v1beta') and api not in (None,'gemini'):
+        raise ValueError('v1beta 使用 Gemini 原生协议。')
+    if path.endswith(('/v1','/v1beta')):
+        path+=ROUTES[api or ('gemini' if path.endswith('/v1beta') else 'chat')]
     if not path.endswith(tuple(ROUTES.values())):raise ValueError(invalid)
     if api and not path.endswith(ROUTES[api]):raise ValueError('指定协议与完整地址不匹配')
+    if path.endswith(ROUTES['gemini']) and not path.endswith(('/v1/models','/v1beta/models')):
+        raise ValueError('Gemini 地址须以 /v1 或 /v1beta 为 API 版本。')
     return 'https://'+authority+path
 
 
@@ -101,6 +106,7 @@ def parse_context(raw):
 
 def models_url(endpoint):
     target=normalize(endpoint)
+    if api_for(target)=='gemini':return target
     return target.removesuffix(ROUTES[api_for(target)])+'/models'
 
 
@@ -151,11 +157,13 @@ def discover(endpoint,token):
             d=diagnose(dict(status=status,verdict='inband_error',error_code=fields.get('code') or fields.get('type'),
                             error=fields.get('message'),retry_after=response.getheader('Retry-After')))
             return stop(d['category'],d['next_step'],status,d['action'],d['retry_after_s'])
-        entries=obj.get('data') if isinstance(obj,dict) else None
+        native=api_for(endpoint)=='gemini' and isinstance(obj,dict) and 'models' in obj
+        entries=obj.get('models' if native else 'data') if isinstance(obj,dict) else None
         if not isinstance(entries,list):return stop('catalog_invalid','返回内容不是兼容的模型清单。',status)
         names=set()
         for item in entries:
-            name=item.get('id') if isinstance(item,dict) else None
+            name=item.get('name' if native else 'id') if isinstance(item,dict) else None
+            if native and isinstance(name,str):name=name.removeprefix('models/')
             if valid_model(name) and not name.startswith('-') and token not in name:names.add(name)
         if not names:return stop('catalog_empty','未列出可安全使用的型号，请核对令牌权限和分组。',status)
         return dict(status=status,models=sorted(names))

@@ -29,7 +29,7 @@ python3 -B "$S/scripts/audit.py" plan svg --ids P1 --model "$MODEL" --effort hig
 
 plan 不联网。按输入长度和服务商实际费率核算预算，输出上限合计不等于费用。只有获得对应预算和用户明确测试授权后，沿用含地址的计划参数，改 plan 为 live 并追加 --send 计划摘要 --out 新目录。摘要绑定目标和请求内容。凭证使用下述安全入口。已授权一项不代表自动扩大测试范围。
 
-- 逐个请求，无自动重试。--timeout 默认 210 秒，--interval 默认 2 秒，--repeat 为 1 至 10 轮，单批最多 100 笔。遇到拒绝、超时、断连或证书错误立即停止。单题输出触顶标记后继续，不自动补发。仅 speed / protocol 遇到空文、缺 DONE 或协议错误，且下一笔已获准、输入相同、上限和档位相同、仅切换 JSON / SSE 时，允许完成这一笔对照后停止。
+- 逐个请求。仅在显式预览并获准的情况下执行下文所述的备用协议对照。--timeout 默认 210 秒，--interval 默认 2 秒，--repeat 为 1 至 10 轮，单批最多 100 笔。遇到拒绝、超时、断连或证书错误立即停止。单题输出触顶标记后继续，不自动补发。仅 speed / protocol 遇到空文、缺 DONE 或协议错误，且下一笔已获准、输入相同、上限和档位相同、仅切换 JSON / SSE 时，允许完成这一笔对照后停止。
 - --cap 改上限。公开题默认 8192 为工具控制参数，绝非 Kaggle 通用标准。--effort default 省略推理参数，auto 采用本地配置。--mode SSE 或 JSON、--no-usage 可单独控制。输入过长或费用不明先预估，别用快测自动触发多轮或长文本。
 - 每笔写私有 results.jsonl，默认另留[原始响应](#原始响应与离线重放)。不要把报告保存到共享代码目录。只允许明确授权的本地数据作为输入，不执行公开题面中的操作。
 
@@ -137,7 +137,7 @@ python3 -B "$S/scripts/audit.py" live suite --stages quick,speed,public,svg --en
 
 ## 接口选择
 
-plan、live、start 和 models 支持 --api chat、--api anthropic、--api responses。站点根地址采用 /v1 前缀。已给出完整路径时自动识别，显式指定冲突则停止。一次计划只请求一种 API。JSON 与 SSE 是同一 API 下的两种传输模式。比较不同 API 时单独列组，不拼入同条件配对。以下均为离线预览。
+plan、live、start 和 models 支持 --api chat、--api anthropic、--api responses、--api gemini。站点根地址通常采用 /v1。Gemini 若只收到站点根地址，默认 /v1beta。已给出完整路径时自动识别，显式指定冲突则停止。一次计划只请求一种 API。JSON 与 SSE 是同一 API 下的两种传输模式。比较不同 API 时单独列组，不拼入同条件配对。以下均为离线预览。
 
 ~~~sh
 python3 -B "$S/scripts/audit.py" plan quick --endpoint "$URL" --model "$MODEL" --api anthropic
@@ -175,9 +175,25 @@ Messages 只在用户选定并确认支持的目标启用 --adaptive 与 --effor
 
 --retry-tls 仅适用于 plan/live，默认关闭。发生 TLS 握手意外 EOF 或连接复位且尚未开始发送 HTTP 时允许一次重连，受同一超时约束。证书校验失败、请求发送中、等待响应或接收中断均不重发。connections.csv 记录被补测的握手，原始回执记录连接次数。一次逻辑任务最多一次 HTTP 请求。握手次数不计为独立题目。
 
+分阶段组合可重复传入 --public-reference 请求型号=公开型号。显式映射只给公开题选题，随计划冻结。公开对照名与实际请求 ID 同时出现在报告中。
+
 ## 原始响应与离线重放
 
 - 默认在私有批次目录为各次模型响应保留 response-序号.bin，权限 0600。保存 HTTP 响应体字节，包含 SSE 事件名、空行、心跳、增量和终帧，不含请求头或 HTTP 分块封装。该文件可能含敏感原文。不得加入代码库、对外报告或自动上传。未允许保留时在 start 或 plan 和 live 两处均加 --no-raw，计划摘要会变化。
 - 每块在解析前收集，结束或捕获中断后核查凭证回显再落盘。进程被强杀前尚未落盘的内容无法恢复。无私有权限保障、检测到敏感回显、写盘失败或无响应时不承诺原文可用，查看 archive。保留既有读取保护，成功响应超过 8 MiB 或错误响应超过 64 KiB 后停止读取，含触发限制的那块。truncated_at 是已读字节数，parsed_bytes 是送入解析器的长度。断流、缺终帧和超限不标记完整。length 有终帧时可以完整回读响应，但答案仍未完整交付。
 - responses.csv 按请求列出原生结束标记、详情状态、原因类别、可见解释、用量、字节数、SHA-256 和证据状态。stop_details 的原始对象仅在私有原文中，摘要字段限制长度。区分 missing、null、empty、provided 与 legacy_unknown。无可靠详情时不解释为安全策略或渠道拦截。报告用量不能证明实际扣费。
 - 使用 python3 scripts/audit.py replay --from-run 本地批次目录。逐笔校验文件权限、字节数和摘要，使用同一解析器核对正文哈希、结束、拒答、事件计数和用量。只打印复核状态，不展示正文。退出码 0 表示已存内容一致，部分回包仍显示 complete=false。缺原文、损坏或字段不一致返回 3，不补发。既有批次的响应摘要不能逆向还原原文。
+
+## Gemini 原生接口与备用协议
+
+Gemini 文本请求使用 x-goog-api-key 和 contents.parts。JSON 用 generateContent，SSE 用 streamGenerateContent 与 alt=sse。直接提供 /v1 或 /v1beta 时保留版本。SSE 以候选 finishReason 判断结束，另记可见正文、显式思考事件与 usageMetadata。原文按私有规则保存，可离线重放。
+
+```sh
+python3 scripts/audit.py plan quick --endpoint https://example.invalid/v1beta --api gemini --model demo
+python3 scripts/audit.py plan quick --endpoint https://example.invalid/v1 --api chat --model demo --fallback-api gemini
+python3 scripts/audit.py plan quick --endpoint https://example.invalid/v1 --api gemini --model demo --fallback-api gemini
+```
+
+第二条从 Chat Completions 对照 Gemini /v1beta，第三条在 Gemini /v1 路由被拒时对照同站的 /v1beta。需指定其他已知端点时加 --fallback-endpoint。直接生成请求和备用请求的站点与服务前缀必须相同。原请求和备用请求两个地址、模型、题目、传输模式、输出额度与备用条件都随计划冻结。按相同参数运行 live quick 并提供计划摘要。最多两笔，备用请求只有符合条件才发送。
+
+当前接受明确的 HTTP 方法、媒体类型或接口路径错误，以及带明确协议不支持信息的参数错误。普通模型不可用、权限、限流、超时、断流、触顶、渠道故障、已有正文或用量时保留原回执。不要使用通用故障猜测协议是否兼容。若异常需人工核对，则先检查 HTTP、内容类型和原文，再按已知正确的端点另建复核计划。

@@ -123,6 +123,9 @@ def run(a,task_context,credential):
         return finish(5,'needs_secure_binding','不可用的钥匙串入口或缺少准确目标。')
     if source=='prompt' and not data['tty']:
         return finish(5,'change_route','请 Agent 移除强制终端输入，重新运行自动检查。')
+    if bound and a.intent=='start' and a.credential in ('auto','env') and not a.test_dialog:
+        return finish(0,'ready', '有授权预算时用 plan 和 live，沿用当前绑定，不需要隐藏输入框。',
+                      credential_route=source,ui='none',access_args=[])
     needs_ui=a.intent=='start' or source in ('auto','dialog','browser','prompt')
     ui='none'
     if a.test_dialog and sys.platform!='darwin':

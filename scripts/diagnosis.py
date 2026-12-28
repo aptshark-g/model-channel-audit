@@ -131,6 +131,24 @@ def diagnose(row):
     return result('unclassified','交付异常，现有证据不足','停止并复核原始错误和传输记录。')
 
 
+def protocol_fallback_evidence(row):
+    """Require a definitive protocol rejection before another generation request."""
+    status=row.get('status')
+    if (row.get('visible') or row.get('visible_text') or row.get('reason_frames')
+            or row.get('ct') or row.get('refused') or row.get('failure')):
+        return False
+    code=str(row.get('error_code') or '').lower()
+    error=str(row.get('error') or '').lower()
+    if re.search(r'model.not.found|no.available.channel|route_unavailable|无可用渠道|模型不可用|未知模型|quota|rate.limit',code+' '+error):
+        return False
+    if status in (405,415):return True
+    if status==404:
+        return bool(re.search(r'invalid url|cannot post|route not found|page not found|endpoint not found|no route|404 not found|^\s*not found\s*$|["\x27]error["\x27]\s*:\s*["\x27]not found',error))
+    if status in (400,422,501):
+        return bool(re.search(r'unsupported_protocol|protocol_not_supported|unsupported protocol|protocol.*not supported|协议不支持|不支持.*协议|invalid url|endpoint not implemented',code+' '+error))
+    return False
+
+
 def decide(row, upcoming=None, previous_failure=False):
     """One pre-approved, paired protocol control at most. Never queue a new request."""
     decision=diagnose(row)

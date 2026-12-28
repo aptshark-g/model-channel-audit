@@ -27,7 +27,7 @@ from connect import (model_ids,parse_context,parse_connection,normalize,models_u
 import xml.etree.ElementTree as ET
 
 from report import ROOT,write,csvfile,scoring
-from diagnosis import decide
+from diagnosis import decide,protocol_fallback_evidence
 from transport import request,sha,redact,api_for,wire_body,ROUTES
 
 STAGES=('facts','quick','speed','public','svg','history','roles','dialog','protocol','document','memory','mrcr','survey','recheck','followup')
@@ -127,6 +127,8 @@ def experiment_plan(a):
 
 def plan(a):
     if a.stage=='followup':return adaptive.plan(a)
+    if getattr(a,'fallback_api',None) and (getattr(a,'caps',None) or getattr(a,'efforts',None) or BANK):
+        raise ValueError('备用协议只能使用内置短题，不能与档位或预算实验组合。')
     if a.stage=='public' and a.ids and getattr(a,'panel',None) in panels.ALL and a.sample not in (None,len(a.ids.split(','))):
         raise ValueError('题号数与指定样本数不符。')
     if getattr(a,'caps',None) is not None or getattr(a,'efforts',None) is not None:
@@ -220,6 +222,26 @@ def plan(a):
                 if getattr(a,'adaptive',False):meta['thinking_profile']='adaptive'
                 if getattr(a,'retry_tls',False):meta['retry_tls']=True
                 jobs.append((meta,body))
+    if getattr(a,'fallback_api',None):
+        if a.stage!='quick' or not a.endpoint or a.check_model or getattr(a,'retry_tls',False) or getattr(a,'adaptive',False):
+            raise ValueError('备用协议仅用于已知型号的 quick 短题，不查询目录或同时重试 TLS。')
+        primary_root=a.endpoint.removesuffix(ROUTES[api])
+        prefix=primary_root.rpartition('/')[0]
+        if primary_root.rpartition('/')[2] not in ('v1','v1beta'):
+            raise ValueError('备用协议需要版本明确的 API 根路径。')
+        version='v1beta' if a.fallback_api=='gemini' and not primary_root.endswith('/v1beta') else 'v1'
+        backup=normalize(a.fallback_endpoint or prefix+'/'+version,a.fallback_api)
+        backup_root=backup.removesuffix(ROUTES[a.fallback_api])
+        if backup==a.endpoint or backup_root.rpartition('/')[0]!=prefix or backup_root.rpartition('/')[2] not in ('v1','v1beta'):
+            raise ValueError('备用地址必须是同一站点与服务根路径下的不同接口。')
+        primary,body=jobs[0]
+        seed=messages(local()[primary['case']])
+        alt_body=wire_body(a.fallback_api,a.model,seed,primary['cap'],body['stream'],primary['effort'],a.no_usage)
+        alt_wire=json.dumps(alt_body,ensure_ascii=False,separators=(',',':')).encode()
+        alternate=primary|dict(id='002-fallback-'+primary['case'],api=a.fallback_api,
+                               dispatch_endpoint=backup,conditional_protocol=True,request_sha=sha(alt_wire),
+                               bytes_in=len(alt_wire),include_usage='stream_options' in alt_body)
+        jobs=[(primary,body),(alternate,alt_body)]
     if not jobs or len(jobs)>100:raise ValueError('单批 1–100 笔，请分批')
     info=dict(endpoint=a.endpoint,model=a.model,stage=a.stage,timeout=a.timeout,interval=a.interval,
               attempts=len(jobs),input_bytes=sum(v['bytes_in'] for v,_ in jobs),output_cap=sum(v['cap']for v,_ in jobs),
@@ -336,6 +358,9 @@ def explain(jobs,info,digest):
     print('目标',info['endpoint']or'未指定（仅预览）',info['model'],'接口',jobs[0][0].get('api','chat'),'阶段',info['stage'])
     for v,_ in jobs:
         print(v['id'],v.get('requested_model',info['model']),v.get('public_model',''),v.get('source_id',''),v.get('stratum',''),v.get('panel',''),v['mode'],v['effort'],'消息',v['nmsg'],'字符',v['input_chars'],'历史输入 token',v.get('historical_pt')or'未知','输出上限',v['cap'])
+    alternate=next((m for m,_ in jobs if m.get('conditional_protocol')),None)
+    if alternate:
+        print('备用协议',alternate['api'],alternate['dispatch_endpoint'],'仅在首笔明确拒绝协议或接口路径时发送一次。')
     if info.get('probe_count'):
         print('预算预检包含在总数中。先发同题各一笔，全部触顶且没有最终答案时停止后续请求。')
     if info.get('followup'):
@@ -468,6 +493,7 @@ def profile_line(model,profile):
     if profile.get('timeline_sha'):
         result+=f"。近期同题至少三局的题数 {profile['recent_covered']}，截至 {profile['as_of']}，窗口 {profile['window_days']} 天"
     else:result+='。无对局日期，仅历史快照'
+    if profile.get('public_reference'):result+=f"。公开对照 {profile['public_reference']}，按显式映射选题"
     if not profile['screen']:result+='。无同型号合格区分题，能力未验证'
     if profile['excluded_no_budget']:result+=f"。另有 {profile['excluded_no_budget']} 题无历史预算覆盖"
     return result
@@ -483,6 +509,16 @@ def progressive(a):
 def suite_plan(a):
     models=model_ids(a.model)
     if not a.stages:a.stages=DEFAULT_STAGES
+    reference_pairs=getattr(a,'public_reference',None) or []
+    public_references={}
+    if reference_pairs:
+        if not progressive(a):raise ValueError('公开型号映射需要含 quick 和 public 的分阶段组合。')
+        for pair in reference_pairs:
+            target,sep,reference=pair.partition('=')
+            if not sep or target not in models or target in public_references or not valid_model(reference):
+                raise ValueError('公开型号映射须用原请求型号=公开型号，每个请求型号只映射一次。')
+            public_references[target]=reference
+    a.public_references=public_references
     probe=getattr(a,'budget_probe',False)
     if probe and (len(models)<2 or a.stages!='public' or a.repeat!=1 or not
                   (getattr(a,'paired',False) or getattr(a,'contrast_only',False) or getattr(a,'panel',None) in panels.ALL)):
@@ -543,8 +579,10 @@ def single_suite(a):
     profile=None
     if progressive(a):
         settings={k:getattr(a,k) for k in ('public_cap','holdouts','min_gap_pp') if getattr(a,k,None) is not None}
-        capability=panels.capability_plan(a.model,getattr(a,'sample',5),a.timeout,getattr(a,'windows',None),**settings)
+        reference=getattr(a,'public_references',{}).get(a.model,a.model)
+        capability=panels.capability_plan(reference,getattr(a,'sample',5),a.timeout,getattr(a,'windows',None),**settings)
         profile=capability[3]
+        if reference!=a.model:profile['public_reference']=reference
     for stage in stages:
         if profile and stage=='public' and not profile['selected']:
             skipped.append(stage)
@@ -570,7 +608,10 @@ def single_suite(a):
                     continue
                 meta['covered_stages']=[stage]
                 short_cases[key]=meta
-            if profile:meta['capability_profile']=profile
+            if profile:
+                meta['capability_profile']=profile
+                if stage=='public' and profile.get('public_reference'):
+                    meta['reference_scope']='显式映射的公开型号对照，渠道别名的实际后端仍待验证'
             meta['requested_model']=a.model
             meta['id']=f"{len(jobs)+1:03d}-{stage}-{meta['case']}"
             jobs.append((meta,body))
@@ -741,6 +782,9 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
     def deadline(sig,frame):raise TimeoutError()
     try:
         for i,(meta,body) in enumerate(jobs[offset:],offset):
+            if meta.get('conditional_protocol') and (not rows or rows[-1].get('action')!='protocol_fallback'
+                                                    or not protocol_fallback_evidence(rows[-1])):
+                break
             if i==info.get('probe_count') and any(r.get('verdict')=='unknown' for r in rows):
                 reason='budget_probe_unknown'
                 code=3
@@ -770,7 +814,7 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                     signal.alarm(a.timeout)
                 options={'retry_tls':True} if meta.get('retry_tls') else {}
                 if info.get('save_responses',True):options['recording']=out/f'response-{i+1:04d}.bin'
-                data=request(a.endpoint,body,secret,a.timeout,**options)
+                data=request(meta.get('dispatch_endpoint',a.endpoint),body,secret,a.timeout,**options)
             except (KeyboardInterrupt,TimeoutError) as err:
                 data=dict(endpoint=a.endpoint,model=a.model,sec=round(time.monotonic()-before,4),verdict='cancelled'if isinstance(err,KeyboardInterrupt)else 'timeout')
             finally:
@@ -783,6 +827,8 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
                 r.update(grade='review',notes='自动判分缺少依据')
             upcoming=jobs[i+1][0] if i+1<len(jobs) else None
             r.update(decide(r,upcoming,pending_control))
+            if upcoming and upcoming.get('conditional_protocol') and protocol_fallback_evidence(r):
+                r.update(action='protocol_fallback',next_step='执行计划内的同题备用协议对照。')
             if pending_control and r['action'] in ('continue','continue_item'):
                 r.update(action='stop',next_step='配对对照已完成，检查两笔协议差异后再决定是否继续。')
             if r.get('svg_valid'):
@@ -837,6 +883,9 @@ def run_remaining(a,out,jobs,info,secret,rows,batch):
             decision['discovery']=[dict(model=model,**adaptive.guidance([r for r in rows if r['model']==model]))
                                    for model in sorted({r['model'] for r in rows})]
         decision['unattempted']=[m['id'] for m,_ in jobs[len(rows):]]
+        if any(m.get('conditional_protocol') for m,_ in jobs):
+            decision['protocol_fallback']=dict(attempted=any(r.get('conditional_protocol') for r in rows),
+                                               primary_status=rows[0].get('status') if rows else None)
         checkpoint.save(out/'decision.json',decision)
         if rows:write(out,rows,'模型渠道实测 · '+a.stage)
         print(json.dumps(decision,ensure_ascii=False),flush=True)
@@ -880,6 +929,8 @@ def main():
         cp.add_argument('--budget-output',type=int,help='含首轮的累计输出 token 预留')
         cp.add_argument('--budget-input-bytes',type=int,help='含首轮的累计请求体字节上限')
         cp.add_argument('--check-model',action='store_true')
+        cp.add_argument('--fallback-api',choices=tuple(ROUTES),help='quick 首笔被明确拒绝时切协议复测一次')
+        cp.add_argument('--fallback-endpoint',help='备用地址，默认按同站点和版本推导')
         cp.add_argument('--endpoint');cp.add_argument('--ids');cp.add_argument('--repeat',type=int,default=1)
         cp.add_argument('--cap',type=int);cp.add_argument('--effort',choices=['auto','default','low','medium','high'],default='auto')
         cp.add_argument('--mode',choices=['auto','SSE','JSON'],default='auto')
@@ -905,6 +956,7 @@ def main():
     for name in ('start','plan','live','inventory'):
         cmd=sub.choices[name]
         if name!='inventory':
+            cmd.add_argument('--public-reference',action='append',help='原请求型号=公开型号，仅用于分阶段选题，可重复指定')
             cmd.add_argument('--budget-probe',action='store_true',help='同题先各一笔，均触顶且无答案时停止')
             cmd.add_argument('--mirror-pairs',action='store_true',help='保留镜像一致性对照，不计为独立局面')
             cmd.add_argument('--no-raw',action='store_true',help='禁用本机私有响应原文，无法重放')
@@ -938,7 +990,10 @@ def main():
             raise ValueError('原文、回执或权限异常，无法重放。') from None
         print(json.dumps(dict(records=records,attempted=0),ensure_ascii=False))
         return 0 if all(r['match'] for r in records) else 3
+    if getattr(a,'public_reference',None) and a.stage!='suite':raise ValueError('公开型号映射仅用于 suite。')
     if a.cmd in ('plan','live'):
+        if (a.fallback_api and a.stage!='quick') or (a.fallback_endpoint and not a.fallback_api):
+            raise ValueError('备用协议参数仅用于 quick 且需要 --fallback-api。')
         if a.stage=='followup':
             if (a.bank or a.ids or a.check_model or a.repeat!=1 or a.caps or a.efforts or a.timeline or a.retry_tls
                     or a.reference or a.evidence or a.panel or a.stratify or a.with_challenge or a.fit_budget or a.single_gold):

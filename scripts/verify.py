@@ -250,7 +250,8 @@ def test_doctor(tmp):
          patch.object(audit,'discover',side_effect=AssertionError('early catalogue')), \
          patch.object(audit,'request',side_effect=AssertionError('early inference')):
         require(check(7,'request_host_permission')['native']=='compile_error_-2741','denied native')
-        require(check(7,'request_host_permission',env=ctx)['headless_bound'],'start needs budget confirmation')
+        require(check(0,'ready',env=ctx)['headless_option']=='plan_then_live_if_approved','bound start uses headless route')
+        require(check(0,'ready',env=bound)['ui']=='none','bound environment uses headless route')
         require(check(0,'ready','--intent','live',env=ctx)['credential_route']=='context','unattended')
         require(check(0,'ready','--intent','models',env=bound)['ui']=='none','bound listing')
         check(5,'check_binding','--endpoint','https://other.invalid',env=bound)
@@ -1285,6 +1286,69 @@ def test_adaptive(tmp):
     require(guidance([complete,complete|dict(grade='wrong')])['action']=='replicate','mixed outcomes')
 
 
+def test_gemini_protocol_fallback(tmp):
+    base='https://example.invalid'
+    primary=base+'/v1/chat/completions'
+    fallback=base+'/v1beta/models'
+    secret=secrets.token_hex(24)
+    body=dict(candidates=[dict(content=dict(parts=[dict(text='internal',thought=True),dict(text='1382')]),
+                               finishReason='STOP')])
+    usage=dict(usageMetadata=dict(promptTokenCount=10,candidatesTokenCount=2,thoughtsTokenCount=4,totalTokenCount=16))
+    headers=lambda fmt,data: (f'HTTP/1.1 200 OK\r\nContent-Type: {fmt}\r\nContent-Length: {len(data)}\r\n\r\n'.encode()+data)
+    for stream in (False,True):
+        raw=packet(body)+packet(usage) if stream else json.dumps(body|usage).encode()
+        def fake(self):
+            self.sock=Wire(headers('text/event-stream' if stream else 'application/json',raw))
+        job=transport.wire_body('gemini','demo',[dict(role='user',content='1+2')],32,stream,'default',False)
+        with patch.object(transport.Connection,'connect',fake),patch.object(Wire,'sendall',autospec=True) as send:
+            received=transport.request(fallback,job,secret,4)
+        request=b''.join(call.args[1] for call in send.call_args_list)
+        uri=b':streamGenerateContent?alt=sse' if stream else b':generateContent'
+        require(b'/v1beta/models/demo'+uri in request,'native route')
+        require(b'x-goog-api-key: '+secret.encode() in request and b'Authorization:' not in request,'native authentication')
+        wire=json.loads(request.split(b'\r\n\r\n',1)[1])
+        require(set(wire)=={'contents','generationConfig'} and wire['contents'][0]['parts']==[{'text':'1+2'}],'native body')
+        require(received['verdict']=='complete' and received['visible_text']=='1382'
+                and received['rt']==4 and received['ct']==6 and received['usage_state']=='complete'
+                and 'internal' not in str(received),'native response and usage after STOP')
+    with patch.object(transport.Connection,'connect',lambda self:setattr(self,'sock',Wire(
+            headers('application/json',b'{"models":[{"name":"models/demo"}]}')))):
+        require(connect.discover(fallback,secret)['models']==['demo'],'native catalogue')
+    options=Namespace(stage='quick',model='demo',endpoint=primary,api='chat',ids=None,repeat=1,
+                      timeout=10,interval=0,mode='auto',cap=None,effort='auto',no_usage=False,
+                      fallback_api='gemini',fallback_endpoint=None,check_model=False)
+    jobs,info,digest=audit.plan(options)
+    require(len(jobs)==2 and info['output_cap']==2048 and jobs[0][0]['payload']==jobs[1][0]['payload'],'frozen scope')
+    require(jobs[1][0]['dispatch_endpoint']==fallback and jobs[1][1]['contents'][0]['parts'][0]['text']==jobs[0][1]['messages'][0]['content'],'exact text')
+    ok=dict(endpoint=primary,status=200,sec=.1,verdict='complete',visible_text='1382')
+    missing=dict(endpoint=primary,status=404,sec=.1,verdict='http_404',error='{"error":"Not Found","path":"/v1/chat/completions"}')
+    cases=[(missing,2),(ok,1),(missing|dict(error_code='model_not_found'),1),
+           (missing|dict(status=503,verdict='http_503',error='no available channel'),1),
+           (ok|dict(status=401,verdict='http_401',visible_text=''),1),
+           (ok|dict(status=429,verdict='http_429',visible_text=''),1),
+           (ok|dict(verdict='timeout',failure='timeout',visible_text=''),1),
+           (ok|dict(verdict='missing_done',visible_text=''),1),
+           (ok|dict(verdict='length_empty',finish='length',visible_text=''),1),
+           (ok|dict(status=400,verdict='http_400',error_code='unsupported_protocol',visible_text=''),2)]
+    for i,(row,count) in enumerate(cases):
+        options.out=tmp/f'native-fallback-{i}'
+        with patch.object(audit,'request',side_effect=[row,ok|dict(endpoint=fallback)]) as send,redirect_stdout(StringIO()):
+            audit.execute(options,jobs,info,secret)
+        require(send.call_count==count,'protocol control only for clear rejection')
+        decision=json.loads((options.out/'decision.json').read_text())
+        require(decision['protocol_fallback']['attempted']==(count==2),'backup result')
+        if count==2:require(send.call_args.args[0]==fallback,'backup bound to exact address')
+    options.fallback_endpoint='https://other.invalid/v1beta'
+    try:audit.plan(options)
+    except ValueError:pass
+    else:raise AssertionError('cross-origin fallback')
+    options.endpoint=base+'/v1/models'
+    options.api='gemini'
+    options.fallback_endpoint=None
+    native,_,native_digest=audit.plan(options)
+    require(native[1][0]['dispatch_endpoint']==fallback and native_digest!=digest,'version fallback has its own digest')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -1297,6 +1361,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         test_recency(tmp)
+        test_gemini_protocol_fallback(tmp)
         test_adaptive(tmp)
         test_budget_probe(tmp)
         if os.name=="posix":test_recordings(tmp)
@@ -1351,7 +1416,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · Gemini native and conditional protocol fallback, response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

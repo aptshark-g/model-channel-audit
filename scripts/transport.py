@@ -8,7 +8,7 @@ import socket
 import ssl
 import time
 from datetime import datetime, timezone, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 MASK = re.compile(r'(?i)sk-[a-z0-9_-]{14,}|bearer\s+\S+|(?:api[-_]?key|authorization)\s*[:=]\s*\S+')
 def redact(text, secret=''):
@@ -17,7 +17,7 @@ def redact(text, secret=''):
 def sha(data):
     return hashlib.sha256(data if isinstance(data,bytes) else data.encode()).hexdigest()
 
-ROUTES={'chat':'/chat/completions','anthropic':'/messages','responses':'/responses'}
+ROUTES={'chat':'/chat/completions','anthropic':'/messages','responses':'/responses','gemini':'/models'}
 
 def api_for(endpoint):
     path=urlsplit(endpoint).path
@@ -26,6 +26,8 @@ def api_for(endpoint):
     raise ValueError('接口路径不匹配')
 
 def auth_headers(endpoint,token):
+    if api_for(endpoint)=='gemini':
+        return {'x-goog-api-key':token}
     if api_for(endpoint)=='anthropic':
         return {'x-api-key':token,'anthropic-version':'2023-06-01'}
     return {'Authorization':'Bearer '+token}
@@ -33,6 +35,16 @@ def auth_headers(endpoint,token):
 def wire_body(api,model,msgs,limit,stream,effort,no_usage,adaptive=False):
     if adaptive and (api!='anthropic' or effort not in ('low','medium','high')):
         raise ValueError('显式 adaptive 需要 Messages 接口及 low、medium 或 high。')
+    if api=='gemini':
+        if effort!='default':raise ValueError('Gemini 原生暂只使用默认推理档位。')
+        if any(m['role'] not in ('user','assistant') for m in msgs):
+            raise ValueError('Gemini 原生仅支持本工具的用户和助手文本消息。')
+        slug=model.removeprefix('models/')
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,149}',slug):
+            raise ValueError('Gemini 模型 ID 必须是单段名称。')
+        return dict(model=model,stream=stream,
+                    contents=[dict(role='model' if m['role']=='assistant' else 'user',parts=[dict(text=m['content'])]) for m in msgs],
+                    generationConfig=dict(maxOutputTokens=limit))
     if api=='responses':
         body=dict(model=model,input=msgs,max_output_tokens=limit,stream=stream,store=False)
         if effort!='default':body['reasoning']={'effort':effort}
@@ -200,7 +212,7 @@ class Capture:
         r=self.r
         r['error']=str(err.get('message') or 'API error') if isinstance(err,dict) else str(err)
         if isinstance(err,dict):
-            r['error_code']=str(err.get('code') or err.get('type') or '')
+            r['error_code']=str(err.get('status') or err.get('code') or err.get('type') or '')
             r['error_type']=str(err.get('type') or '')
 
     def messages_event(self,t,o):
@@ -276,16 +288,55 @@ class Capture:
         r['native_finish']=str(reason or status)
         r['finish']='stop' if status=='completed' else 'length' if status=='incomplete' and reason=='max_output_tokens' else 'abnormal'
 
+    def gemini_event(self,t,obj):
+        r=self.r
+        if not any(k in obj for k in ('candidates','promptFeedback','usageMetadata')):
+            raise ValueError()
+        if not isinstance(obj.get('candidates',[]),list):
+            raise ValueError()
+        if r['done'] and obj.get('candidates'):
+            raise ValueError()
+        for key,field in [('returned','modelVersion'),('response_id','responseId')]:
+            if isinstance(obj.get(field),str):r[key]=obj[field]
+        usage=obj.get('usageMetadata')
+        if usage is not None:
+            if not isinstance(usage,dict):raise ValueError()
+            r['usage_frames']+=1
+            for key,field in [('pt','promptTokenCount'),('text_tokens','candidatesTokenCount'),
+                              ('rt','thoughtsTokenCount'),('total','totalTokenCount'),('cached','cachedContentTokenCount')]:
+                if field not in usage:continue
+                value=usage[field]
+                if type(value) is int and value>=0:r[key]=value
+                else:r['usage_malformed']=True
+            if 'text_tokens' in r:
+                r['ct']=r['text_tokens']+r.get('rt',0)
+        reason=(obj.get('promptFeedback') or {}).get('blockReason')
+        if reason and reason!='BLOCK_REASON_UNSPECIFIED':
+            r.update(refused=True,detail_state='provided',detail_category=str(reason),native_finish=str(reason),finish='refusal')
+            if not r.get('done') and self.stream:self.terminal(t)
+        for candidate in obj.get('candidates') or []:
+            if candidate.get('index',0)!=0:continue
+            for part in (candidate.get('content') or {}).get('parts',[]):
+                if part.get('thought'):
+                    if part.get('text'):self.reason(t)
+                else:self.text(t,part.get('text'))
+            stop=candidate.get('finishReason')
+            if not stop or stop=='FINISH_REASON_UNSPECIFIED':continue
+            r.update(native_finish=str(stop),finish={'STOP':'stop','MAX_TOKENS':'length'}.get(stop,'abnormal'))
+            if stop in ('SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT','SPII','IMAGE_SAFETY'):
+                r.update(refused=True,detail_state='provided',detail_category=stop,finish='refusal')
+            if self.stream:self.terminal(t)
+
     def event(self,t,line):
         r=self.r
         if line.strip()==b'[DONE]':
-            if self.api=='responses' and r['done'] and not r.get('done_trailer'):
+            if self.api in ('responses','gemini') and r['done'] and not r.get('done_trailer'):
                 r['done_trailer']=True
                 return
             if self.api!='chat':r['invalid']+=1
             self.terminal(t)
             return
-        if r['done']:
+        if r['done'] and self.api!='gemini':
             r['invalid']+=1
             return
         try:
@@ -299,6 +350,7 @@ class Capture:
             if o.get('error') or o.get('type')=='error':
                 self.fail(o.get('error') or o)
                 return
+            if self.api=='gemini':return self.gemini_event(t,o)
             if self.api!='chat' and self.event_name and self.event_name!=o.get('type'):raise ValueError()
             if self.api=='anthropic':return self.messages_event(t,o)
             if self.api=='responses':return self.responses_event(t,o)
@@ -406,10 +458,21 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
     if not token or any(ch.isspace() for ch in token):raise ValueError('无效凭证')
     data=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
     sse=body['stream']
-    cap=Capture(sse,api_for(endpoint))
+    api=api_for(endpoint)
+    cap=Capture(sse,api)
+    wire=data
+    path=url.path
+    max_tokens=body.get('max_tokens',body.get('max_output_tokens'))
+    if api=='gemini':
+        method='streamGenerateContent?alt=sse' if sse else 'generateContent'
+        path+='/'+quote(body['model'].removeprefix('models/'),safe='')+':'+method
+        wire=json.dumps({k:v for k,v in body.items() if k not in ('model','stream')},
+                        ensure_ascii=False,separators=(',',':')).encode()
+        max_tokens=body['generationConfig']['maxOutputTokens']
     r=cap.r
-    r.update(endpoint=endpoint,mode='SSE' if sse else 'JSON',model=body['model'],cap=body.get('max_tokens',body.get('max_output_tokens')),
+    r.update(endpoint=endpoint,mode='SSE' if sse else 'JSON',model=body['model'],cap=max_tokens,
              request_sha=sha(data),status=None,bytes=0,at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='milliseconds'))
+    if api=='gemini':r.update(wire_sha=sha(wire),wire_path=path)
     conn=Connection(url.hostname,url.port,timeout=min(timeout,60),context=ssl.create_default_context())
     conn.metrics=r
     start=time.monotonic()
@@ -424,7 +487,7 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
         left=conn.deadline-time.monotonic()
         if left<=0:raise TimeoutError()
         sock.settimeout(min(left,60))
-        conn.request('POST',url.path,data,{**auth_headers(endpoint,token),'Content-Type':'application/json',
+        conn.request('POST',path,wire,{**auth_headers(endpoint,token),'Content-Type':'application/json',
             'Accept':'text/event-stream' if sse else 'application/json','Connection':'close','Accept-Encoding':'identity'})
         r['sent']=elapsed()
         conn.phase='headers'
@@ -471,6 +534,8 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
     finally:conn.close()
     r.update(sec=elapsed(),response_sha=hashlib.sha256(raw).hexdigest())
     cap.finish()
+    if r.get('status') in (400,404,405,415,422,501) and not r.get('error') and raw:
+        r['error']=raw[:900].decode('utf-8','replace')[:300]
     r['verdict']=classify(r)
     if 'response_stream' in r:
         complete=not r.get('failure') and (not stream or bool(r['done']))

@@ -1,6 +1,6 @@
 # Model Channel Audit
 
-一个可安装的 Agent Skill，用公开题和同条件对照审查模型 API 的可用性、速度与回答质量。可独立使用命令行。支持 Chat Completions、Anthropic Messages 和 OpenAI Responses 三种 HTTPS 文本接口。
+一个可安装的 Agent Skill，用公开题和同条件对照审查模型 API 的可用性、速度与回答质量。可独立使用命令行。支持 Chat Completions、Anthropic Messages、OpenAI Responses 和 Gemini 原生 HTTPS 文本接口。
 
 [Skill 入口](SKILL.md) · [公开数据地址与选题](references/sources.md) · [执行阶段](references/stages.md) · [指标口径](references/metrics.md)
 
@@ -11,6 +11,10 @@
 > 按已授权的总预算测这个型号。若结果仍能由多个型号解释，请主动找近期公开逐题答卷，挑最能区分的任务和反例验证。找不到可靠证据就说明缺口。
 
 Agent 依据 discovery.csv 和实际答卷[主动找题与续测](references/discovery.md)。宿主负责公开检索，执行器离线核对候选、去重、冻结计划，按累计请求数、输出上限和输入字节限制下一轮。金额预算还需核实费率。followup.csv 将探索与独立验证分开，不能用来认证后端身份。
+
+## 原生协议与备用协议
+
+Gemini 原生接口使用 --api gemini。网关可能缺少协议转换时，可在 quick 计划中预先授权 --fallback-api。首笔明确拒绝协议或路径时，按计划补测一次同型号同题。用 --public-reference 指定代理型号对应的公开参考，实际请求沿用原型号。[接口和用法](references/stages.md#gemini-原生接口与备用协议)
 
 ## 同题预算和验证
 
