@@ -214,3 +214,35 @@ summary.json 给出客户端发送时点的滚动 60 秒放行下界、实测输
 ### 直接探测 RPM 上限
 
 串行的 quota.py 适合验证小额放行下界。明确要找限流边界时，使用 scripts/rpm_ceiling.py plan，填写协议、接口、型号、--rates 和 --concurrency，检查总请求量后用相同参数及摘要运行 live。并发只用于抵消单笔等待，实际按档位匀速发包，固定 28 字节提示和 1 token 输出上限。遇到首个 429、异常交付、用量缺失或超额输出就停止新发，保留已在途回执。达不到排定速率时停止加压。限额数字以实际滚动 60 秒的发送量、放行量和限流回执为准，未触发限流的最高档只代表下界。只有服务端明确说明每分钟请求限额时才将 429 归因于 RPM。混测结果不可给每款单独定限额，也不能证明几个型号共用配额。
+
+
+### 复测无异常 RPM
+
+`rpm_ceiling.py plan --confirm-from 初探结果目录` 从逐笔回执重算最高无异常档，用该档实际滚动 60 秒的放行量复测。完整档的每笔都要成功且用量正常，实测发送量要达到计划档位的 90%。跨档峰值和不完整档无资格。复测同一接口、协议、型号及其顺序，由宿主保持同一 Key。初探混测只能用来复测同样的混合范围。长请求 TPM 每次针对一个型号，单独做该型号的 RPM 初探和复测。以两轮都能通过的较低值为 `confirmed_rpm_floor`，仍是观测下界。复测尊重上轮冷却和服务端 Retry-After。
+
+```sh
+python3 scripts/rpm_ceiling.py plan --api gemini --endpoint https://example.invalid/v1beta \
+  --model demo --confirm-from /path/to/rpm-ramp --concurrency 12
+```
+
+### 缓存预热和长请求 TPM
+
+`capacity.py` 是独立的长请求容量流程。用同一型号、同一 Key、相同协议、请求前缀和会话头。所有计划都给出请求数、输入上界、1 token 输出上限和假设**所有输入按全价**的 USD 预算。先取得输入和输出报价、保守的单笔输入 Token 上界和授权金额。字节数控制请求体大小，实际用量由预检回包校准。估算依赖用户提供的报价和 Token 上界，服务额外费用或计量超出预算假设时以实际账单为准。发现回报超界时停止新发，无法撤销已到达服务的请求。
+
+1. 用 `plan cache` 预览，再用同一参数运行 `live cache --send 摘要 --out 新目录`。默认预热一笔，再验证三笔连续命中。按供应商调整 `--wait`、`--min-cache-ratio` 和 `--checks`，例如先做低价小样本，长档再按实际目标复验。默认只改末尾编号，`--exact-body` 用于验证原样重发。可另起独立种子对比不同等待或会话头，`--session-id` 仅发送 `X-Session-Id`，网关是否识别仍需证据。缓存字段缺失单列。重复响应 ID 不计独立命中。
+2. 用 `replay-cache --from-run 目录` 核对计划哈希、逐笔证据和连续结果，无模型请求。任何一笔低于门槛或缺少缓存字段都无法解锁长请求。小样本的命中不能代替计划中的长前缀验证。
+3. 用 `plan tpm` 读取同范围 RPM 复测及目标长前缀缓存报告。按预检最小实测输入 Token，把每档 `--tpm-rates` 向上换算为每分钟请求数，并约束在复测 RPM 下界内。全价行计入缓存预检整批和拟发送的全部 TPM 档位。初探 RPM 的短请求单独授权。报价及缓存配方保持一致，凭证仍由宿主绑定。获准后按同样参数带摘要运行 `live tpm`。
+4. 各档滚动 60 秒按实际发送时点和回执用量报告，档间冷却一分钟。缓存字段缺失、跌破门槛、输入超出预算假设、限流或交付异常时停止新发，记下已在途回执。只将服务端明确的每分钟 Token 限额归因于 TPM。区分无异常档通过量、限流窗口以及短请求 RPM。逐笔缓存量和响应 ID 可与账单对齐。没有账单时不能把预览价、回报缓存量当成实扣。
+
+以下命令只生成计划。示例价、输入规模和次数按测试授权填写。每个新缓存配方用新的非敏感种子。使用真实单价、标识和运行证据时留在本机，勿放进公开 Skill。
+
+```sh
+python3 scripts/capacity.py plan cache --api gemini --endpoint https://example.invalid/v1beta \
+  --model demo --input-bytes 12000 --max-input-tokens 14000 --seed example-v1 \
+  --input-usd-per-million 1 --output-usd-per-million 4 --max-cost-usd 1
+
+python3 scripts/capacity.py plan tpm --api gemini --endpoint https://example.invalid/v1beta \
+  --model demo --rpm-from /path/to/rpm-confirm --cache-from /path/to/cache \
+  --tpm-rates 500000,1000000 --concurrency 12 \
+  --input-usd-per-million 1 --output-usd-per-million 4 --max-cost-usd 8
+```

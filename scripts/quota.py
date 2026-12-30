@@ -53,7 +53,12 @@ def plan(a):
             if (evidence.get('stage') != 'rpm' or evidence.get('endpoint') != endpoint
                     or set(evidence.get('models', [])) != set(models)):
                 raise ValueError('RPM 证据须来自同一接口和型号集合。')
-            safe_rpm = evidence.get('observed_rpm_floor')
+            if 'confirmed_rpm_floor' in evidence:
+                safe_rpm = evidence['confirmed_rpm_floor']
+            elif 'clean_rung_floor' in evidence:
+                safe_rpm = evidence['clean_rung_floor']
+            else:
+                safe_rpm = evidence.get('observed_rpm_floor')
             if type(safe_rpm) is not int or safe_rpm <= 0:
                 raise ValueError('RPM 批次没有可用的放行下界。')
             cooldown_at = max(evidence.get('completed_at_unix', 0), a.rpm_from.stat().st_mtime)

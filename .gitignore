@@ -43,3 +43,4 @@
 !/scripts/recency.py
 !/scripts/quota.py
 !/scripts/rpm_ceiling.py
+!/scripts/capacity.py

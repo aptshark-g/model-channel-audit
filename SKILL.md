@@ -1,6 +1,6 @@
 ---
 name: model-channel-audit
-description: Audit model API delivery, latency, token reporting and answer quality against same-model public evidence. Use for 渠道测试、降智争议、模型真假难辨时自主找题、近期公开基线、Kaggle 同题复核、SVG、长文本或多轮能力测试. Supports offline review and authorized Chat Completions, Responses and Anthropic Messages probes.
+description: Audit model API delivery, latency, token reporting and answer quality against same-model public evidence. Use for 渠道测试、降智争议、模型真假难辨时自主找题、近期公开基线、Kaggle 同题复核、SVG、长上下文、RPM/TPM 与缓存验证. Supports offline review and authorized Chat Completions, Responses and Anthropic Messages probes.
 ---
 
 # 模型渠道质量审查
@@ -9,7 +9,7 @@ description: Audit model API delivery, latency, token reporting and answer quali
 
 ## 低成本 RPM 与 TPM 探测
 
-先核对用户是否知道当前 Key 的 RPM，以及多个型号是否共享配额。已知可靠的 RPM 时可直接规划 TPM。未知时先用 quota.py 做低成本 RPM 探针。用户要求实测上限时，用 rpm_ceiling.py 并发逐档加压，统计实际滚动 60 秒发送与放行，首个限流或其他异常停止。极短提示词，输出上限默认 1 token，重复输入允许命中缓存并记录可见用量。下一轮 TPM 在 RPM 下界内保持或降低发包频率，用少量较长的输入和相同输出上限。计费计划先预览并确认授权，不自动增压。见[限额探测方法](references/stages.md#低成本-rpm-与-tpm-探测)。
+先核对已知 RPM、型号和配额范围。小额验证用 `quota.py`。实测边界用 `rpm_ceiling.py` 按实际滚动 60 秒找无异常档，再用 `--confirm-from` 复测。判断长请求能否按缓存成本跑时，先用 `capacity.py plan cache` 校准同一型号、请求前缀和请求头，预热后逐笔验证连续命中。无缓存用量、命中不足、报价或授权预算不完整时保留结果并停在预检。缓存通过且 RPM 已复测后，用 `capacity.py plan tpm` 按所有缓存均失效的费用核对累计预算，取得授权后才逐档执行。实际请求继续校验命中和用量，异常停发，不自动升档重试。[限额测试入口、预算与证据规则](references/stages.md#低成本-rpm-与-tpm-探测)。
 
 ## 网关的原生协议与备用协议
 

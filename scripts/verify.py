@@ -1301,8 +1301,9 @@ def test_gemini_protocol_fallback(tmp):
             self.sock=Wire(headers('text/event-stream' if stream else 'application/json',raw))
         job=transport.wire_body('gemini','demo',[dict(role='user',content='1+2')],32,stream,'default',False)
         with patch.object(transport.Connection,'connect',fake),patch.object(Wire,'sendall',autospec=True) as send:
-            received=transport.request(fallback,job,secret,4)
+            received=transport.request(fallback,job,secret,4,session_id='fixture-session' if not stream else None)
         request=b''.join(call.args[1] for call in send.call_args_list)
+        require((b'X-Session-Id: fixture-session' in request)==(not stream),'session hint only on explicit request')
         uri=b':streamGenerateContent?alt=sse' if stream else b':generateContent'
         require(b'/v1beta/models/demo'+uri in request,'native route')
         require(b'x-goog-api-key: '+secret.encode() in request and b'Authorization:' not in request,'native authentication')
@@ -1425,6 +1426,115 @@ def test_rpm_ceiling(tmp):
     require('synthetic-only' not in (ext/'results.jsonl').read_text(),'ceiling credentials stay out of receipts')
 
 
+def test_capacity_workflow(tmp):
+    import capacity
+    import rpm_ceiling
+    import checkpoint
+
+    endpoint='https://example.invalid/v1beta/models'
+    settings=Namespace(endpoint=endpoint,api='gemini',model='demo',timeout=5,concurrency=2,
+                       confirm_from=None,rates='4,6')
+    first=tmp/'capacity-ramp'
+    confirm=tmp/'capacity-confirm'
+
+    def rpm_receipts(directory,plan,digest,rows,reason,**metrics):
+        directory.mkdir()
+        checkpoint.save(directory/'plan.json',plan|{'digest':digest})
+        (directory/'results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        checkpoint.save(directory/'summary.json',dict(digest=digest,reason=reason,scheduled=len(rows),
+                                                      completed_at_unix=1,**metrics))
+
+    rpm_rows=[dict(i=i,rung=4,sent_s=(i-1)*15,status=200,admitted=True,generated_for_guard=1)
+              for i in range(1,5)]
+    later=[dict(i=i,rung=6,sent_s=47+(i-5)*10,status=200,admitted=True,generated_for_guard=1)
+           for i in range(5,7)]
+    later.append(dict(i=7,rung=6,sent_s=67,status=503,admitted=False))
+    plan,digest=rpm_ceiling.prepare(settings)
+    rpm_receipts(first,plan,digest,rpm_rows+later,'delivery_error',observed_rpm_floor=5)
+    settings.rates=None
+    settings.confirm_from=first
+    plan,digest=rpm_ceiling.prepare(settings)
+    require(plan['rates']==[4] and plan['confirmation']['source_clean_rpm']==4,'use complete clean rung instead of aggregate peak')
+    rpm_receipts(confirm,plan,digest,rpm_rows,'ceiling_not_reached',confirmed_rpm_floor=4)
+    require(rpm_ceiling.clean_floor([dict(r,generated_for_guard=None) for r in rpm_rows],[4])==0,
+            'HTTP 200 with missing output usage is not a clean rung')
+
+    a=Namespace(endpoint=endpoint,api='gemini',model='demo',timeout=5,stage='cache',
+                input_usd_per_million='1.50',output_usd_per_million='8',max_cost_usd='2',
+                max_input_tokens=100000,input_bytes=100000,seed='fixture-v1',min_cache_ratio='0.95',
+                warmup=1,checks=3,wait=0,session_id='fixture-session',exact_body=False)
+    cache,digest=capacity.prepare(a)
+    out=tmp/'capacity-cache'
+    def response(ep,body,key,timeout,*,session_id):
+        require(session_id=='fixture-session' and body['generationConfig']['maxOutputTokens']==1,
+                'send the planned session hint and output cap')
+        at=int(body['contents'][0]['parts'][0]['text'][-7:-1])
+        return dict(status=200,finish='length',pt=90000,total=90001,sent=.1,rt=1,
+                    cached=None if at==1 else 88000,response_id=f'fixture-{at}',
+                    request_sha=transport.sha(json.dumps(body,ensure_ascii=False,separators=(',',':'))))
+    with patch.object(rpm_ceiling,'request',side_effect=response) as send,redirect_stdout(StringIO()):
+        require(capacity.execute_cache(cache,digest,out,'synthetic-only')==0 and send.call_count==4,
+                'one warmup and three verified cache hits')
+    _, _, rows, _, proof=capacity.checked_cache_run(out)
+    require(proof['cache_verified'] and proof['verified_hits']==3,'replay derives evidence from matched journal')
+    require(not capacity.assess_cache(cache,rows[:2]+[dict(rows[2],cached=None),rows[3]])['cache_verified'],
+            'missing middle usage breaks the sequence')
+    require(not capacity.assess_cache(cache,rows[:3]+[dict(rows[3],response_id=rows[2]['response_id'])])['cache_verified'],
+            'repeated response identity is not a fresh hit')
+
+    a.stage='tpm'
+    a.rpm_from=confirm
+    a.cache_from=out
+    a.concurrency=2
+    a.tpm_rates='180000,360000'
+    load,digest=capacity.prepare(a)
+    require(load['rates']==[2,4] and load['calibrated_input_tokens']==90000,'target TPM converts using measured input')
+    require(load['full_price_budget']['planned_full_price_usd']=='1.500080','full price includes preflight even with cache hits')
+    require(capacity.cache_body(load)(5)['contents'][0]['parts'][0]['text'][:-7]==
+            capacity.cache_body(cache)(2)['contents'][0]['parts'][0]['text'][:-7], 'load keeps the same prefix')
+    a.max_cost_usd='1.5'
+    try:capacity.prepare(a)
+    except ValueError as error:require('全价预算不足' in str(error),'reject underfunded batch')
+    else:raise AssertionError('budget gate bypassed')
+    a.max_cost_usd='2'
+    a.rpm_from=first
+    try:capacity.prepare(a)
+    except ValueError as error:require('复测报告' in str(error),'require independently confirmed RPM')
+    else:raise AssertionError('initial RPM run accepted as confirmation')
+    sample=dict(status=200,admitted=True,generated_for_guard=1,pt=90000,cached=None)
+    require(capacity.cache_check(sample,load)=='cache_usage_unreported','missing later cache usage stops the ramp')
+    require(capacity.cache_check(dict(sample,pt=100001),load)=='input_limit_not_respected','report actual token overrun')
+    require(capacity.cache_check(dict(status=429,error='tokens per minute exceeded'),load)=='tpm_rejected',
+            'only explicit token limit classifies as TPM')
+    require(capacity.cache_check(dict(status=429,error='quota exceeded'),load)=='rate_or_quota_unclassified',
+            'generic rejects retain uncertainty')
+    tpm_out=tmp/'capacity-tpm'
+    with patch.object(rpm_ceiling,'request',return_value=dict(status=200,finish='length',pt=90000,total=90001,
+                     sent=.1)) as send,redirect_stdout(StringIO()):
+        require(rpm_ceiling.execute(load,digest,tpm_out,'synthetic-only',
+                    body_for=capacity.cache_body(load),classify=lambda row:capacity.cache_check(row,load))==4
+                and send.call_count==1,'missing cache shuts down the real concurrent scheduler')
+    stop=json.loads((tpm_out/'summary.json').read_text())
+    require(stop['reason']=='cache_usage_unreported' and stop['clean_input_tpm_floor']==0,
+            'stopped partial window is not a clean TPM tier')
+    clock=[0.]
+    def advance(delay):
+        clock[0]+=delay
+    allowed=sample|dict(cached=88000,finish='length',total=90001,sent=.01)
+    passed=tmp/'capacity-tpm-passed'
+    with patch.object(rpm_ceiling.time,'monotonic',side_effect=lambda:clock[0]), \
+         patch.object(rpm_ceiling.time,'sleep',side_effect=advance), \
+         patch.object(rpm_ceiling,'request',return_value=allowed) as send,redirect_stdout(StringIO()):
+        require(rpm_ceiling.execute(load,digest,passed,'synthetic-only',
+                    body_for=capacity.cache_body(load),classify=lambda row:capacity.cache_check(row,load))==0
+                and send.call_count==6,'both approved throughput tiers are exercised')
+    result=json.loads((passed/'summary.json').read_text())
+    attempts=[json.loads(line) for line in (passed/'results.jsonl').read_text().splitlines()]
+    require(result['clean_input_tpm_floor']==360000 and [a['rung'] for a in attempts]==[2,2,4,4,4,4],
+            'actual accepted input per isolated tier measures TPM')
+    require(attempts[2]['sent_s']-attempts[1]['sent_s']>=60,'wait one full window between pressure tiers')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -1440,6 +1550,7 @@ def run():
         test_gemini_protocol_fallback(tmp)
         test_quota_probe(tmp)
         test_rpm_ceiling(tmp)
+        test_capacity_workflow(tmp)
         test_adaptive(tmp)
         test_budget_probe(tmp)
         if os.name=="posix":test_recordings(tmp)
@@ -1494,7 +1605,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · low-cost quota probes, Gemini native and conditional protocol fallback, response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · bounded quota and cache-aware TPM probes, Gemini native and conditional protocol fallback, response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

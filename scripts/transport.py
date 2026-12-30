@@ -451,11 +451,16 @@ def connect_before_send(conn,metrics,retry_tls):
         conn.connect()
 
 
-def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
+def request(endpoint, body, token, timeout, retry_tls=False, recording=None, *, session_id=None):
     url=urlsplit(endpoint)
     if url.scheme!='https' or not url.hostname or url.username is not None or url.query or url.fragment:
         raise ValueError('必须是完整 HTTPS 模型接口地址，不接受查询参数或用户信息')
     if not token or any(ch.isspace() for ch in token):raise ValueError('无效凭证')
+    headers=auth_headers(endpoint,token)
+    if session_id is not None:
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,128}',session_id):
+            raise ValueError('会话标识格式无效。')
+        headers['X-Session-Id']=session_id
     data=json.dumps(body,ensure_ascii=False,separators=(',',':')).encode()
     sse=body['stream']
     api=api_for(endpoint)
@@ -487,7 +492,7 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
         left=conn.deadline-time.monotonic()
         if left<=0:raise TimeoutError()
         sock.settimeout(min(left,60))
-        conn.request('POST',path,wire,{**auth_headers(endpoint,token),'Content-Type':'application/json',
+        conn.request('POST',path,wire,{**headers,'Content-Type':'application/json',
             'Accept':'text/event-stream' if sse else 'application/json','Connection':'close','Accept-Encoding':'identity'})
         r['sent']=elapsed()
         conn.phase='headers'

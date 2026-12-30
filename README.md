@@ -20,6 +20,10 @@ Gemini 原生接口使用 --api gemini。网关可能缺少协议转换时，可
 
 多型号同题预算不确定时，优先预览 suite --budget-probe，首题各测一次，若全部触顶且无最终答案就暂停余题。用户明确授权固定全量时按原计划。用 standard-four 诊断低上限，用 study-four 与 holdout-four 分开探索与留出验证。默认去重镜像，按需显式选镜像对照。见[预算预检及自选题号](references/validation.md#同题预算预检和镜像对照)。
 
+## RPM、缓存和长请求 TPM
+
+先复测无异常 RPM 档，再验证同一长前缀连续命中。按所有输入均未命中的价格预览累计预算，执行前确认预算。缓存量缺失或低于门槛时停止升档。[命令与结果口径](references/stages.md#低成本-rpm-与-tpm-探测)。
+
 ## 私有响应取证
 
 在 macOS 和 Linux 默认保留每笔原始响应体，可能含推理片段、错误详情及敏感信息。不要上传批次目录。用 --no-raw 禁用，详见[本地重放与拒答](references/stages.md#原始响应与离线重放)。用 python3 scripts/audit.py replay --from-run 本地批次目录 离线检查，无模型请求。
