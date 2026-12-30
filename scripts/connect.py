@@ -26,7 +26,7 @@ class Cancelled(Exception):
     pass
 
 
-def normalize(address,api=None):
+def normalize(address,api=None,*,catalogue_only=False):
     invalid='请输入 HTTPS 站点、以 /v1 结尾的 API 根路径或完整模型接口地址。勿输入令牌或控制台网址。'
     if not address or not re.fullmatch(r'[!-~]{1,1024}',address) or any(ch in address for ch in '\\?#%') or redact(address)!=address:
         raise ValueError(invalid)
@@ -45,6 +45,8 @@ def normalize(address,api=None):
     path=url.path.removesuffix('/')
     if path and (not re.fullmatch(r'(?:/[A-Za-z0-9._~-]+)+',path) or set(path.split('/'))&{'.','..'}):
         raise ValueError(invalid)
+    if catalogue_only and path.endswith('/v1/models') and api!='gemini':
+        path=path.removesuffix('/models')
     if not path:path='/v1beta' if api=='gemini' else '/v1'
     if path.endswith('/v1beta') and api not in (None,'gemini'):
         raise ValueError('v1beta 使用 Gemini 原生协议。')
@@ -62,7 +64,7 @@ def unique_fields(pairs):
     return dict(pairs)
 
 
-def parse_connection(raw,api=None,expected=None):
+def parse_connection(raw,api=None,expected=None,*,catalogue_only=False):
     """Only the three New API export fields. Never echo malformed input."""
     try:
         if not isinstance(raw,str) or len(raw)>8192:raise ValueError()
@@ -72,7 +74,7 @@ def parse_connection(raw,api=None,expected=None):
         secret=obj['key']
         if not isinstance(secret,str) or not re.fullmatch(r'[!-~]{1,4096}',secret) or '*' in secret:raise ValueError()
         if not isinstance(obj['url'],str):raise ValueError()
-        target=normalize(obj['url'],api or (api_for(expected) if expected else None))
+        target=normalize(obj['url'],api or (api_for(expected) if expected else None),catalogue_only=catalogue_only)
         if secret in target or (expected and target!=expected):raise ValueError()
     except (ValueError,TypeError,RecursionError):
         raise CredentialError('连接信息格式无效、密钥已掩码或目标地址不匹配，未发送请求。') from None

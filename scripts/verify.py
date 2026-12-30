@@ -366,6 +366,28 @@ def test_connection(tmp):
         require(connect.discover(endpoint,secret)['models']==['demo','demo2'],'listed IDs')
         wire=b''.join(c.args[1] for c in send.call_args_list)
         require(wire.startswith(b'GET /v1/models ') and wire.count(secret.encode())==1,'catalogue authorization')
+    catalogue_url=root+'/proxy/v1/models'
+    require(connect.normalize(catalogue_url,catalogue_only=True)==root+'/proxy/v1/chat/completions',
+            'compatible catalogue URL uses bearer')
+    require(connect.normalize(catalogue_url,'gemini',catalogue_only=True)==catalogue_url,
+            'explicit Gemini keeps native catalogue')
+    context=json.dumps(dict(endpoint=catalogue_url,key=secret))
+    catalogue_fixture=dict(data=[dict(id=x) for x in ('vendor/claude-demo','anthropic/sonnet-demo',
+                     'demo-gemini','otherclaude-demo','claudette-demo',secret)])
+    with reply(200,catalogue_fixture),patch.object(Wire,'sendall',autospec=True) as send, \
+         patch.dict(os.environ,{'MODEL_AUDIT_CONTEXT':context},clear=True), \
+         patch.object(sys,'argv',['audit.py','models','--endpoint',catalogue_url,'--family','Claude']), \
+         patch.object(audit,'request',side_effect=AssertionError('catalogue must not generate')), \
+         redirect_stdout(StringIO()) as result:
+        require(audit.main()==0,'filtered catalogue via bound context')
+        report=json.loads(result.getvalue())
+        require(report==dict(models=['anthropic/sonnet-demo','vendor/claude-demo'],attempted=0,
+                             catalog_requests=1,total_models=5,family='claude',matched=2),
+                'keep exact IDs and report family coverage')
+        wire=b''.join(c.args[1] for c in send.call_args_list)
+        require(wire.count(b'GET /proxy/v1/models ')==1 and b'Authorization: Bearer ' in wire
+                and b'x-goog-api-key:' not in wire and secret not in result.getvalue(),
+                'one same-origin bearer GET, no model generation or secret output')
     with patch.object(connect.sys,'platform','darwin'),patch.object(connect.subprocess,'run') as run:
         run.return_value=Namespace(returncode=0,stdout=(secret+'\n').encode(),stderr=b'')
         require(audit.credential('dialog',endpoint)==secret and secret not in str(run.call_args),'dialog secret')

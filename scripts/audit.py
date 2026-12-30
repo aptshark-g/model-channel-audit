@@ -404,14 +404,14 @@ class SafeParser(argparse.ArgumentParser):
         self.exit(2,'参数无效，请查看 --help。命令行不接受密钥。\n')
 
 
-def credential(source, endpoint):
+def credential(source, endpoint, *, catalogue_only=False):
     value=os.environ.pop('MODEL_AUDIT_API_KEY',None)
     bound=os.environ.pop('MODEL_AUDIT_ENDPOINT',None)
     if source=='auto':
         source='env' if value is not None else 'prompt'
     try:
         if source=='env':
-            if not bound or normalize(bound,api_for(endpoint))!=endpoint or not value:
+            if not bound or normalize(bound,api_for(endpoint),catalogue_only=catalogue_only)!=endpoint or not value:
                 raise CredentialError('需要运行器注入凭证及完全相符的目标地址。')
         elif source in ('dialog','browser'):
             value=(browser_dialog if source=='browser' else dialog)('secret','仅在此输入 API Key，不保存。请核对目标地址。\n'+endpoint)
@@ -430,7 +430,7 @@ def credential(source, endpoint):
     except (OSError,EOFError,UnicodeError,getpass.GetPassWarning,AttributeError,ValueError):
         raise CredentialError('安全凭证输入不可用。') from None
     if value and value.lstrip().startswith('{'):
-        _,value=parse_connection(value,expected=endpoint)
+        _,value=parse_connection(value,expected=endpoint,catalogue_only=catalogue_only)
     if not value or '*' in value or not re.fullmatch(r'[!-~]{1,4096}',value) or value in endpoint:
         raise CredentialError('凭证格式无效。')
     return value
@@ -457,10 +457,12 @@ def task_context(a):
     ctx=parse_context(raw)
     if a.api and ctx.get('api',a.api)!=a.api:raise CredentialError('请求协议与上下文不一致。')
     a.api=a.api or ctx.get('api')
-    targets=[normalize(v,a.api) for v in (a.endpoint,ctx.get('endpoint')) if v]
+    catalogue_only = a.cmd=='models' or a.cmd=='doctor' and a.intent=='models'
+    targets=[normalize(v,a.api,catalogue_only=catalogue_only) for v in (a.endpoint,ctx.get('endpoint')) if v]
     secret=ctx.get('key')
     if 'connection' in ctx:
-        endpoint,secret=parse_connection(ctx['connection'],a.api,targets[0] if targets else None)
+        endpoint,secret=parse_connection(ctx['connection'],a.api,targets[0] if targets else None,
+                                         catalogue_only=catalogue_only)
         targets.append(endpoint)
     if len(set(targets))>1:raise CredentialError('目标地址与上下文不一致，未使用任何凭证。')
     if targets:a.endpoint=targets[0]
@@ -470,7 +472,7 @@ def task_context(a):
         if (getattr(a,'connection',False) or 'MODEL_AUDIT_API_KEY' in os.environ
                 or getattr(a,'credential','auto') not in ('auto','dialog')):
             raise CredentialError('存在多个凭证来源，请保留一个。')
-    if a.cmd!='models':
+    if not catalogue_only:
         if a.model and ctx.get('model',a.model)!=a.model:raise CredentialError('指定型号与上下文不一致。')
         a.model=a.model or ctx.get('model')
         if 'stages' in ctx:
@@ -906,6 +908,7 @@ def main():
     r=sub.add_parser('offline');r.add_argument('--out',required=True);r.add_argument('--input',type=Path,required=True,action='append');r.add_argument('--prefix',default='')
     listing=sub.add_parser('models')
     listing.add_argument('--endpoint')
+    listing.add_argument('--family',help='只返回 ID 匹配的模型家族，例如 claude 或 gemini')
     listing.add_argument('--credential',choices=SOURCES,default='auto')
     guided=sub.add_parser('start')
     guided.add_argument('--stages')
@@ -1036,12 +1039,24 @@ def main():
             if 'MODEL_AUDIT_API_KEY' in os.environ:raise CredentialError('导入连接时请勿同时注入另一个凭证。')
             address=a.endpoint
         else:address=a.endpoint or os.environ.get('MODEL_AUDIT_ENDPOINT')
-        a.endpoint=normalize(address,a.api) if address else None
+        a.endpoint=normalize(address,a.api,catalogue_only=a.cmd=='models') if address else None
         if a.cmd=='models':
             if not a.endpoint:raise ValueError('请提供模型 API 的 HTTPS 地址')
-            result=catalogue(a.endpoint,context_key or credential(a.credential,a.endpoint))
+            family=a.family.lower() if a.family is not None else None
+            if family is not None and not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,47}',family):
+                raise ValueError('模型家族应为名称，例如 claude 或 gemini。')
+            key=context_key or credential(a.credential,a.endpoint,catalogue_only=True)
+            result=catalogue(a.endpoint,key)
             if isinstance(result,int):return result
-            print(json.dumps(dict(models=result,attempted=0),ensure_ascii=False))
+            total=len(result)
+            if family is not None:
+                terms=('anthropic','claude') if family in ('anthropic','claude') else (family,)
+                pattern=re.compile(r'(?<![a-z0-9])(?:'+'|'.join(map(re.escape,terms))+r')(?![a-z])',re.I)
+                result=[name for name in result if pattern.search(name)]
+            report=dict(models=result,attempted=0,catalog_requests=1,total_models=total)
+            if family is not None:
+                report.update(family=family,matched=len(result))
+            print(json.dumps(report,ensure_ascii=False))
             return 0
         if not getattr(a,'connection',False) and not a.model and os.environ.get('MODEL_AUDIT_MODEL'):
             binding=os.environ.get('MODEL_AUDIT_ENDPOINT')

@@ -75,7 +75,13 @@ python3 -B "$S/scripts/audit.py" start --endpoint "$URL" --stages quick,speed,pu
 
 单题达到输出上限标为 continue_item，记录交付失败后继续已批准计划。认证、权限、余额、渠道故障仍停止，限流冷却。不重发，不自动加预算。
 
-只接受 HTTPS。默认站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时把相应接口后缀换成 /models，使用同一凭证，拒绝跟随重定向。目录结果仅用于核对，不写入题库。
+只接受 HTTPS。默认站点根地址自动加 /v1/chat/completions，以 /v1 结尾的地址保留原前缀，再加 /chat/completions。完整路径保留。拒绝控制台地址、查询、片段、用户信息和歧义路径。读取目录时把相应接口后缀换成 /models，使用同一凭证，拒绝跟随重定向。已给完整 `/v1/models` 目录地址时，`models` 保持请求路径并默认用 Bearer。已知目录使用其他认证方式时明确指定 `--api`，Gemini 原生目录使用 `--api gemini`。目录结果仅用于核对，不写入题库。
+
+```sh
+python3 -B scripts/audit.py models --endpoint https://example.invalid/api/v1/models --family claude
+```
+
+只给模型家族或明确问可选型号时，返回此次凭证可见的总数、匹配数和准确 ID。家族匹配基于 ID 的名字线索。若没有匹配项，区分目录查询失败和目录成功但没有匹配。已有完整 ID 且无目录请求时可直接按指定型号预览，无需附其它型号。
 
 start 在确认计费计划前先发一次目录 GET，取消不再发推理请求。收到 404、405 或 501 可在本机确认已知型号，结果会标明目录未核验。其他目录拒绝、超时、空清单、格式错误或指定型号不在清单时不发推理请求。候选仅供核对。模型目录可见、实际可调用和真实模型身份需要分别核实。
 

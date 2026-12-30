@@ -90,8 +90,9 @@ def run(a,task_context,credential):
         bound=task_context(a)
         binding=os.environ.get('MODEL_AUDIT_ENDPOINT')
         target=a.endpoint or binding
-        endpoint=connect.normalize(target,a.api) if target else None
-        if binding and connect.normalize(binding,a.api)==endpoint:
+        catalogue_only=a.intent=='models'
+        endpoint=connect.normalize(target,a.api,catalogue_only=catalogue_only) if target else None
+        if binding and connect.normalize(binding,a.api,catalogue_only=catalogue_only)==endpoint:
             a.model=a.model or os.environ.get('MODEL_AUDIT_MODEL')
         if a.model:
             models=connect.model_ids(a.model)
@@ -100,7 +101,7 @@ def run(a,task_context,credential):
         source='context' if bound else a.credential
         if 'MODEL_AUDIT_API_KEY' in os.environ:
             if not endpoint or source not in ('auto','env'):raise ValueError()
-            bound=credential('env',endpoint)
+            bound=credential('env',endpoint,catalogue_only=catalogue_only)
             source='env'
         if bound and bound in (a.model or ''):raise ValueError()
     except (ValueError,connect.CredentialError):

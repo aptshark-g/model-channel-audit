@@ -45,7 +45,7 @@ python3 -B "$S/scripts/audit.py" plan suite --model claude-fable-5-2
 
 > 使用 model-channel-audit，沿用本轮我刚才指定的接口和型号，先展示总预算。批准后从连通和测速继续做同型号 Kaggle 区分题、独立验证和 SVG。最后给出逐题差异和未验证项。
 
-Agent 先从本轮用户消息提取目标和测试范围。已知的非敏感参数直接带入，避免重复填写。宿主支持受保护的上下文传递时，可通过 [MODEL_AUDIT_CONTEXT 或 --context-stdin](references/stages.md#运行上下文) 提供一次性凭证和 New API 连接。进程不会扫描历史聊天。若宿主只有普通文本命令入口，用户在本机隐藏框仅补密钥即可。
+Agent 先从本轮用户消息提取目标和测试范围。只给家族或要查可选模型时，用 `models --family claude` 之类的只读查询报告准确 ID。已给完整型号时可直接预览测试。已知的非敏感参数直接带入，避免重复填写。宿主支持受保护的上下文传递时，可通过 [MODEL_AUDIT_CONTEXT 或 --context-stdin](references/stages.md#运行上下文) 提供一次性凭证和 New API 连接。进程不会扫描历史聊天。若宿主只有普通文本命令入口，用户在本机隐藏框仅补密钥即可。
 
 ## 非交互 Agent 接入
 
