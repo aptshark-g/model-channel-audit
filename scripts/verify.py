@@ -1349,6 +1349,82 @@ def test_gemini_protocol_fallback(tmp):
     require(native[1][0]['dispatch_endpoint']==fallback and native_digest!=digest,'version fallback has its own digest')
 
 
+def test_quota_probe(tmp):
+    import quota
+    endpoint='https://example.invalid/v1beta'
+    args=Namespace(stage='rpm',endpoint=endpoint,api='gemini',model='first,second',
+                   rpm=4,requests=4,output_cap=1,timeout=5,rpm_from=None,known_rpm=None,input_bytes=None,seed=0)
+    jobs,info,digest=quota.plan(args)
+    require([b['model'] for b in jobs]==['first','second','first','second'],'balanced mixed quota')
+    require({b['contents'][0]['parts'][0]['text'] for b in jobs}=={quota.TINY},'tiny repeated input')
+    require(all(b['generationConfig']['maxOutputTokens']==1 for b in jobs),'bounded generated cost')
+    allowed=dict(status=200,verdict='length_empty',finish='length',pt=22,rt=1,total=23,sec=.2,sent=.1)
+    clock=[100.]
+    episodes=[allowed,allowed,dict(status=429,verdict='http_429',sent=.08,**{'Retry-After':'13'})]
+    def advance(delay):
+        clock[0]+=delay
+    def respond(*_):
+        clock[0]+=.2
+        return episodes.pop(0)
+    out=tmp/'quota-rpm'
+    secret=secrets.token_hex(28)
+    with patch.object(quota.time,'monotonic',side_effect=lambda:clock[0]),patch.object(quota.time,'sleep',side_effect=advance), \
+         patch.object(quota,'request',side_effect=respond) as call,redirect_stdout(StringIO()):
+        require(quota.execute(jobs,info,digest,out,secret)==4 and call.call_count==3,'stop at first throttling')
+    result=json.loads((out/'summary.json').read_text())
+    lines=[json.loads(s) for s in (out/'results.jsonl').read_text().splitlines()]
+    require([r['begin_s'] for r in lines]==[0,15,30],'serial scheduled without catch-up')
+    require(result['admitted']==2 and result['observed_rpm_floor']==2 and result['observed_input_tpm_floor']==44,
+            'paid accepted length-only tiny generation counted')
+    require(result['rate_headers']['Retry-After']==['13'] and secret not in (out/'results.jsonl').read_text(),'retry evidence only')
+    require(quota.timed_window([(0,1),(59.99,2),(60,3)])==5,'half-open 60-second window')
+    args.stage='tpm'
+    args.rpm_from=out/'summary.json'
+    args.rpm=2
+    args.requests=2
+    args.input_bytes=256
+    larger,tpm,_=quota.plan(args)
+    texts=[b['contents'][0]['parts'][0]['text'] for b in larger]
+    require(len(set(texts))==2 and all(len(t.encode())==256 for t in texts),'stable bounded distinct padding')
+    require(tpm['rpm_evidence']['known_safe_rpm']==2,'reuse measured mixture bound')
+    args.rpm=3
+    try:quota.plan(args)
+    except ValueError:pass
+    else:raise AssertionError('unproved rate')
+    args.rpm=2
+    args.endpoint='https://different.invalid/v1beta'
+    try:quota.plan(args)
+    except ValueError:pass
+    else:raise AssertionError('cross-destination rate evidence')
+    args.endpoint=endpoint
+    args.stage='rpm'
+    args.rpm_from=None
+    args.input_bytes=None
+    jobs,info,digest=quota.plan(args)
+    with patch.object(quota,'request',return_value=allowed|dict(rt=2,total=24)) as call,redirect_stdout(StringIO()):
+        out=tmp/'quota-cap'
+        require(quota.execute(jobs,info,digest,out,secret)==4 and call.call_count==1,'reported over-cap halts')
+    require(json.loads((out/'summary.json').read_text())['reason']=='output_limit_not_respected','record over-cap reason')
+
+
+def test_rpm_ceiling(tmp):
+    import rpm_ceiling
+    base='https://example.invalid/v1beta'
+    cfg=Namespace(endpoint=base,api='gemini',model='one,two',rates='60,120',concurrency=2,timeout=3)
+    info,digest=rpm_ceiling.prepare(cfg)
+    require(info['requests']==180 and info['output_cap']==1,'ceiling request and cost envelope')
+    require(rpm_ceiling.outcome(dict(status=429,error='daily quota hit'))=='rate_or_quota_unclassified','generic 429 is not RPM evidence')
+    require(rpm_ceiling.outcome(dict(status=429,error='20 requests per minute exceeded'))=='rpm_rejected','explicit RPM')
+    response=dict(status=429,verdict='http_429',sent=.01,sec=.02,error='requests per minute exceeded')
+    ext=tmp/'quota-ceiling'
+    with patch.object(rpm_ceiling,'request',return_value=response) as send,redirect_stdout(StringIO()):
+        require(rpm_ceiling.execute(info,digest,ext,'synthetic-only')==4 and send.call_count==1,'no new dispatch after first rate response')
+    summary=json.loads((ext/'summary.json').read_text())
+    require(len(summary['levels'])==1 and summary['first_rate_limit']['client_window_attempts']==1
+            and summary['first_rate_limit']['client_window_admitted']==0,'failed first request is not an accepted floor')
+    require('synthetic-only' not in (ext/'results.jsonl').read_text(),'ceiling credentials stay out of receipts')
+
+
 def run():
     test_directional()
     test_experiments()
@@ -1362,6 +1438,8 @@ def run():
         tmp=Path(tmp)
         test_recency(tmp)
         test_gemini_protocol_fallback(tmp)
+        test_quota_probe(tmp)
+        test_rpm_ceiling(tmp)
         test_adaptive(tmp)
         test_budget_probe(tmp)
         if os.name=="posix":test_recordings(tmp)
@@ -1416,7 +1494,7 @@ def run():
         report.write(tmp,[row],'offline <test>')
         require('&lt;test&gt;' in (tmp/'report.html').read_text(),'HTML escaping')
         require(report.safe('=1+2')=="'=1+2",'CSV escaping')
-    print('PASS · Gemini native and conditional protocol fallback, response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
+    print('PASS · low-cost quota probes, Gemini native and conditional protocol fallback, response capture, replay, refusal, paired pilot, split holdouts, adaptive follow-ups, cumulative budgets, dated windows, progressive screening, metering, TLS, paired controls, directional panels, FACTS, context, guided and unattended runners + synthetic fixtures + 95 base samples + 90 contrast prompts + 88 holdouts · no network')
 
 if __name__=='__main__':
     if '--loopback' in sys.argv:test_loopback()

@@ -7,6 +7,10 @@ description: Audit model API delivery, latency, token reporting and answer quali
 
 默认离线使用 Kaggle 区分题与独立留出题，另有 95 道基础题。[题源、许可与筛选](references/sources.md)列出原始出处。该 Skill 不携带任何团队测试结果、模型指纹、服务商配置或凭证。自建题库和报告保存在安装目录外。命令使用 Python 3.10+ 标准库。在线读取 Kaggle ZIP 分片还需要 curl。
 
+## 低成本 RPM 与 TPM 探测
+
+先核对用户是否知道当前 Key 的 RPM，以及多个型号是否共享配额。已知可靠的 RPM 时可直接规划 TPM。未知时先用 quota.py 做低成本 RPM 探针。用户要求实测上限时，用 rpm_ceiling.py 并发逐档加压，统计实际滚动 60 秒发送与放行，首个限流或其他异常停止。极短提示词，输出上限默认 1 token，重复输入允许命中缓存并记录可见用量。下一轮 TPM 在 RPM 下界内保持或降低发包频率，用少量较长的输入和相同输出上限。计费计划先预览并确认授权，不自动增压。见[限额探测方法](references/stages.md#低成本-rpm-与-tpm-探测)。
+
 ## 网关的原生协议与备用协议
 
 优先用用户指定或该站点文档确认的协议。Gemini 原生用 --api gemini 和站点给出的 /v1 或 /v1beta，模型名保持原样。若网关可能缺少协议转换，可预览 quick --fallback-api gemini 或其他确知的备用协议。请把备用请求算进本次授权额度。首笔明确拒绝路径或协议时，执行同型号、同题同上限的一笔对照。出错后先读原始回执，若已确认另一个原生端点，可用新的明确计划复核，不能因泛化的 503、空答或超时自动切换。见[备用协议与 Gemini 接口](references/stages.md#gemini-原生接口与备用协议)。

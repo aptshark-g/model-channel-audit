@@ -499,7 +499,8 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None):
             if response.getheader(h):
                 r['rid']=response.getheader(h)
                 break
-        for h in ['Retry-After','X-RateLimit-Remaining-Requests','X-RateLimit-Remaining-Tokens']:
+        for h in ('Retry-After','X-RateLimit-Limit-Requests','X-RateLimit-Remaining-Requests','X-RateLimit-Reset-Requests',
+                  'X-RateLimit-Limit-Tokens','X-RateLimit-Remaining-Tokens','X-RateLimit-Reset-Tokens'):
             if response.getheader(h):r[h]=response.getheader(h)
         stream='text/event-stream' in (response.getheader('Content-Type') or '').lower()
         cap.stream=stream

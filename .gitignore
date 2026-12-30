@@ -41,3 +41,5 @@
 !/scripts/panels.py
 !/scripts/evidence.py
 !/scripts/recency.py
+!/scripts/quota.py
+!/scripts/rpm_ceiling.py
