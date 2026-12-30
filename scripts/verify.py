@@ -1294,7 +1294,9 @@ def test_gemini_protocol_fallback(tmp):
     body=dict(candidates=[dict(content=dict(parts=[dict(text='internal',thought=True),dict(text='1382')]),
                                finishReason='STOP')])
     usage=dict(usageMetadata=dict(promptTokenCount=10,candidatesTokenCount=2,thoughtsTokenCount=4,totalTokenCount=16))
-    headers=lambda fmt,data: (f'HTTP/1.1 200 OK\r\nContent-Type: {fmt}\r\nContent-Length: {len(data)}\r\n\r\n'.encode()+data)
+    headers=lambda fmt,data: (f'HTTP/1.1 200 OK\r\nContent-Type: {fmt}\r\nContent-Length: {len(data)}\r\n'
+                              'X-RateLimit-Limit-Project-Tokens: 500000\r\n'
+                              'X-RateLimit-Reset-Project-Tokens: 6m\r\n\r\n'.encode()+data)
     for stream in (False,True):
         raw=packet(body)+packet(usage) if stream else json.dumps(body|usage).encode()
         def fake(self):
@@ -1304,6 +1306,8 @@ def test_gemini_protocol_fallback(tmp):
             received=transport.request(fallback,job,secret,4,session_id='fixture-session' if not stream else None)
         request=b''.join(call.args[1] for call in send.call_args_list)
         require((b'X-Session-Id: fixture-session' in request)==(not stream),'session hint only on explicit request')
+        require(received.get('X-RateLimit-Limit-Project-Tokens')=='500000'
+                and received.get('X-RateLimit-Reset-Project-Tokens')=='6m','retain provider token limit scope and reset hints')
         uri=b':streamGenerateContent?alt=sse' if stream else b':generateContent'
         require(b'/v1beta/models/demo'+uri in request,'native route')
         require(b'x-goog-api-key: '+secret.encode() in request and b'Authorization:' not in request,'native authentication')
@@ -1460,7 +1464,7 @@ def test_capacity_workflow(tmp):
             'HTTP 200 with missing output usage is not a clean rung')
 
     a=Namespace(endpoint=endpoint,api='gemini',model='demo',timeout=5,stage='cache',
-                input_usd_per_million='1.50',output_usd_per_million='8',max_cost_usd='2',
+                input_usd_per_million='1.50',output_usd_per_million='8',max_cost_usd='3',
                 max_input_tokens=100000,input_bytes=100000,seed='fixture-v1',min_cache_ratio='0.95',
                 warmup=1,checks=3,wait=0,session_id='fixture-session',exact_body=False)
     cache,digest=capacity.prepare(a)
@@ -1490,14 +1494,14 @@ def test_capacity_workflow(tmp):
     a.tpm_rates='180000,360000'
     load,digest=capacity.prepare(a)
     require(load['rates']==[2,4] and load['calibrated_input_tokens']==90000,'target TPM converts using measured input')
-    require(load['full_price_budget']['planned_full_price_usd']=='1.500080','full price includes preflight even with cache hits')
+    require(load['full_price_budget']['planned_full_price_usd']=='2.100112','full price includes preflight and possible rewarm even with hits')
     require(capacity.cache_body(load)(5)['contents'][0]['parts'][0]['text'][:-7]==
             capacity.cache_body(cache)(2)['contents'][0]['parts'][0]['text'][:-7], 'load keeps the same prefix')
-    a.max_cost_usd='1.5'
+    a.max_cost_usd='2.1'
     try:capacity.prepare(a)
     except ValueError as error:require('全价预算不足' in str(error),'reject underfunded batch')
     else:raise AssertionError('budget gate bypassed')
-    a.max_cost_usd='2'
+    a.max_cost_usd='3'
     a.rpm_from=first
     try:capacity.prepare(a)
     except ValueError as error:require('复测报告' in str(error),'require independently confirmed RPM')
@@ -1521,6 +1525,15 @@ def test_capacity_workflow(tmp):
     try:capacity.prepare(a)
     except ValueError as error:require('90001' in str(error),'explain the smallest viable input size')
     else:raise AssertionError('plan exceeded known RPM')
+    a.tpm_rates=None
+    try:capacity.prepare(a)
+    except ValueError as error:require('2500000' in str(error),'10M is the default planning target')
+    else:raise AssertionError('the default should exceed this fixture RPM budget')
+    hint=rpm_ceiling.tpm_sizing(10_000_000,238,{'X-RateLimit-Limit-Tokens':['500000'],
+                                                  'X-RateLimit-Reset-Tokens':['6m']})
+    require(hint['minimum_input_tokens_per_request']==42017 and hint['planning_target_input_tpm']==10_000_000
+            and hint['advertised_token_headers']['X-RateLimit-Reset-Tokens']==['6m'],
+            'sizing uses the RPM lower bound and preserves provider hints without redefining the target')
     sample=dict(status=200,admitted=True,generated_for_guard=1,pt=90000,cached=None)
     require(capacity.cache_check(sample,load)=='cache_usage_unreported','missing later cache usage stops the ramp')
     require(capacity.cache_check(dict(sample,pt=100001),load)=='input_limit_not_respected','report actual token overrun')
@@ -1552,7 +1565,53 @@ def test_capacity_workflow(tmp):
     attempts=[json.loads(line) for line in (passed/'results.jsonl').read_text().splitlines()]
     require(result['clean_input_tpm_floor']==360000 and [a['rung'] for a in attempts]==[2,2,4,4,4,4],
             'actual accepted input per isolated tier measures TPM')
-    require(attempts[2]['sent_s']-attempts[1]['sent_s']>=60,'wait one full window between pressure tiers')
+    require(round(attempts[2]['sent_s']-attempts[1]['sent_s'],3)==15,'keep one launch interval, without a minute-long gap')
+    require(result['observed_input_tpm_floor']>=result['clean_input_tpm_floor'],
+            'separate per-tier pass from the measured rolling peak across tier transitions')
+
+    continuity_clock=[0.]
+    def advance_live(delay):
+        continuity_clock[0]+=delay
+    def live_response(ep,body,key,timeout,*,session_id):
+        row=response(ep,body,key,timeout,session_id=session_id)
+        i=int(body['contents'][0]['parts'][0]['text'][-7:-1])
+        return row|{'cached':None if i==5 else 88000}
+    stale=known|{'cache_evidence':known['cache_evidence']|{'completed_at_unix':0}}
+    refreshed=tmp/'capacity-tpm-refreshed'
+    with patch.object(rpm_ceiling.time,'monotonic',side_effect=lambda:continuity_clock[0]), \
+         patch.object(rpm_ceiling.time,'sleep',side_effect=advance_live), \
+         patch.object(rpm_ceiling,'request',side_effect=live_response) as send,redirect_stdout(StringIO()):
+        require(capacity.execute_tpm(stale,known_digest,refreshed,'synthetic-only')==0 and send.call_count==10,
+                'refresh a stale prefix once and proceed into both tiers')
+    start=json.loads((refreshed/'summary.json').read_text())['cache_start']
+    require(start['mode']=='refreshed' and start['attempted']==4,'refresh usage stays visible in the report')
+    blocked=tmp/'capacity-refresh-blocked'
+    with patch.object(capacity.time,'sleep'),patch.object(rpm_ceiling,'request',
+            return_value=dict(status=200,finish='length',pt=90000,total=90001,sent=.1)) as send,redirect_stdout(StringIO()):
+        require(capacity.execute_tpm(stale,known_digest,blocked,'synthetic-only')==4 and send.call_count==2,
+                'first refresh miss after warmup prevents any load')
+    stop=json.loads((blocked/'summary.json').read_text())
+    require(stop['reason']=='cache_refresh_failed' and stop['sent']==0,'no TPM traffic after failed refresh')
+    fresh=known|{'cache_evidence':known['cache_evidence']|{'completed_at_unix':capacity.time.time()}}
+    fresh_out=tmp/'capacity-tpm-fresh'
+    with patch.object(rpm_ceiling,'request',return_value=dict(status=200,finish='length',pt=90000,total=90001,
+                     sent=.1)) as send,redirect_stdout(StringIO()):
+        require(capacity.execute_tpm(fresh,known_digest,fresh_out,'synthetic-only')==4 and send.call_count==1,
+                'fresh cache proof reuses the session without duplicate preflight requests')
+    require(json.loads((fresh_out/'summary.json').read_text())['cache_start']['attempted']==0,'no rewarm charge for fresh proof')
+    interrupted_clock=[0.]
+    def stall(*_args,**_kwargs):
+        interrupted_clock[0]+=65
+        return allowed
+    interrupted=tmp/'capacity-tpm-gap'
+    with patch.object(rpm_ceiling.time,'monotonic',side_effect=lambda:interrupted_clock[0]), \
+         patch.object(rpm_ceiling,'request',side_effect=stall) as send,redirect_stdout(StringIO()):
+        require(rpm_ceiling.execute(load|{'concurrency':1},digest,interrupted,'synthetic-only',
+                    body_for=capacity.cache_body(load),classify=lambda row:capacity.cache_check(row,load))==4
+                and send.call_count==1,'a broken send cadence stops the window instead of trying to catch up')
+    gap=json.loads((interrupted/'summary.json').read_text())
+    require(gap['reason']=='client_idle_gap' and gap['clean_input_tpm_floor']==0,'excessive gap invalidates the partial tier')
+
 
 
 def run():

@@ -11,8 +11,8 @@ import checkpoint
 from connect import Cancelled, CredentialError, SOURCES, model_ids, normalize
 from quota import prompt
 from report import csvfile
-from rpm_ceiling import (RATE_FIELDS, clean_floor, cooldown_until, execute, observe, outcome,
-                         read_run, wait_for_cooldown)
+from rpm_ceiling import (DEFAULT_TPM_TARGET, RATE_FIELDS, clean_floor, cooldown_until, execute,
+                         observe, outcome, read_run, tpm_sizing, wait_for_cooldown)
 from transport import ROUTES, api_for, redact, sha, wire_body
 
 
@@ -32,11 +32,17 @@ def cache_body(info):
     model = info['models'][0]
 
     def body(i):
-        number = 0 if info['exact_body'] else i
+        number = 0 if info['exact_body'] else i+info.get('body_offset',0)
         return wire_body(api,model,[dict(role='user',content=prefix+f'\nRequest {number:06d}\n')],
                          1,False,'default',False)
 
     return body
+
+
+def cache_request_hashes(info):
+    body=cache_body(info)
+    return [sha(json.dumps(body(i),ensure_ascii=False,separators=(',',':')))
+            for i in range(1,info['requests']+1)]
 
 
 def cache_check(row, info):
@@ -108,6 +114,8 @@ def prepare(a):
     ceiling = price(a.max_cost_usd)
     info = dict(stage=a.stage,endpoint=endpoint,models=models,output_cap=1,timeout_s=a.timeout)
     prior_cost = Decimal(0)
+    refresh_cost = Decimal(0)
+    refresh_requests = 0
     if a.stage=='cache':
         if not 128 <= a.input_bytes <= 2_000_000 or not 1 <= a.max_input_tokens <= 2_000_000:
             raise ValueError('输入字节及 Token 上界超过长请求探针支持范围。')
@@ -121,14 +129,13 @@ def prepare(a):
         info.update(input_bytes=a.input_bytes,max_input_tokens=a.max_input_tokens,min_cache_ratio=ratio,
                     warmup=a.warmup,checks=a.checks,wait_s=a.wait,seed=a.seed,session_id=a.session_id,
                     exact_body=a.exact_body,requests=a.warmup+a.checks)
-        body=cache_body(info)
-        info['request_hashes'] = [sha(json.dumps(body(i),ensure_ascii=False,separators=(',',':')))
-                                  for i in range(1,info['requests']+1)]
+        info['request_hashes'] = cache_request_hashes(info)
     else:
-        cache, cache_summary, cache_rows, cache_hash, verdict = checked_cache_run(a.cache_from,endpoint,models)
+        cache, cache_summary, _, cache_hash, verdict = checked_cache_run(a.cache_from,endpoint,models)
         if not verdict['cache_verified'] or cache_summary.get('reason')!='finished':
             raise ValueError('同一请求配方的缓存预热未达到连续命中门槛。')
-        earliest = cooldown_until(cache_summary,cache_rows)
+        earliest = 0
+        rate_headers = {}
         known_rpm = a.known_rpm
         if a.rpm_from is not None and known_rpm is not None:
             raise ValueError('已知 RPM 和实测报告只选择一种。')
@@ -145,17 +152,20 @@ def prepare(a):
                     or floor!=min(clean_floor(rpm_rows,rpm_plan['rates']),confirmation['source_clean_rpm'])):
                 raise ValueError('需要同一接口及单一型号的无异常 RPM 复测报告。初探峰值不能用于长请求。')
             rpm_evidence = dict(source='confirmed_run',rpm=floor,digest=rpm['digest'],journal_sha=rpm_hash)
-            earliest = max(earliest,cooldown_until(rpm,rpm_rows))
+            earliest = cooldown_until(rpm,rpm_rows)
+            rate_headers = rpm.get('rate_headers',{})
         else:
             raise ValueError('缓存连续命中已通过。请核对同一 Key、接口和型号的已知 RPM；未知时先低成本探测并复测。')
         previous_budget=cache['full_price_budget']
         if previous_budget['input_usd_per_million']!=input_rate or previous_budget['output_usd_per_million']!=output_rate:
             raise ValueError('缓存预检和 TPM 必须用同一报价核算。')
         prior_cost=full_price(cache['requests'],cache['max_input_tokens'],input_rate,output_rate)
-        targets = [int(v) for v in a.tpm_rates.split(',')]
+        target = DEFAULT_TPM_TARGET if getattr(a,'target_tpm',None) is None else a.target_tpm
+        targets = [int(v) for v in a.tpm_rates.split(',')] if a.tpm_rates is not None else [target]
+        idle = getattr(a,'cache_max_idle',30)
         if (not 1 <= len(targets) <= 5 or targets!=sorted(set(targets)) or min(targets)<1
-                or not 1 <= a.concurrency <= 64):
-            raise ValueError('提供 1–5 档递增输入 TPM，并发限制 1–64。')
+                or not 1 <= a.concurrency <= 64 or not 1 <= idle <= 300):
+            raise ValueError('提供 1–5 档递增输入 TPM，并发限制 1–64，缓存空闲界限需为 1–300 秒。')
         calibrated = verdict['min_input_tokens']
         rates = [(target+calibrated-1)//calibrated for target in targets]
         minimum_input = (targets[-1]+floor-1)//floor
@@ -165,22 +175,34 @@ def prepare(a):
             raise ValueError('校准后的档位重叠、低于每分钟两笔或超过总请求数限制。')
         for k in ('input_bytes','max_input_tokens','min_cache_ratio','seed','session_id','exact_body'):
             info[k]=cache[k]
-        info.update(rpm=rates[-1], rates=rates, tpm_targets={str(r):t for r,t in zip(rates,targets)},
+        refresh_requests=cache['requests']
+        refresh_cost=full_price(refresh_requests,cache['max_input_tokens'],input_rate,output_rate)
+        refresh=cache|dict(body_offset=cache['requests'],gate_only=True,timeout_s=a.timeout,
+                            wait_s=max(cache['wait_s'],60/floor))
+        refresh['request_hashes']=cache_request_hashes(refresh)
+        refresh_digest=checkpoint.freeze(refresh)
+        info.update(rpm=rates[-1],rates=rates,tpm_targets={str(r):t for r,t in zip(rates,targets)},
                     concurrency=a.concurrency,requests=sum(rates),calibrated_input_tokens=calibrated,
-                    cache_requests=cache['requests'],rung_cooldown_s=60,rpm_budget=floor,
-                    minimum_input_tokens_per_request=minimum_input,rpm_evidence=rpm_evidence,
-                    cache_evidence=dict(digest=cache_summary['digest'],journal_sha=cache_hash),
+                    cache_max_idle_s=idle,force_cache_refresh=getattr(a,'refresh_cache',False),rpm_budget=floor,rpm_evidence=rpm_evidence,
+                    tpm_planning=tpm_sizing(targets[-1],floor,rate_headers),
+                    minimum_input_tokens_per_request=minimum_input,
+                    cache_evidence=dict(digest=cache_summary['digest'],journal_sha=cache_hash,
+                                        completed_at_unix=cache_summary['completed_at_unix']),
+                    cache_refresh=dict(plan=refresh,digest=refresh_digest),
                     earliest_start_unix=earliest)
         if rpm_evidence['source']=='confirmed_run':
             info['confirmed_rpm_floor'] = floor
     worst = full_price(info['requests'],info['max_input_tokens'],input_rate,output_rate)
-    if worst+prior_cost>Decimal(ceiling):
-        raise ValueError(f'全价预算不足。按输入上界及 1 输出 Token，合计至少需预留 USD {worst+prior_cost:f}。')
+    total = worst+prior_cost+refresh_cost
+    if total>Decimal(ceiling):
+        raise ValueError(f'全价预算不足。按输入上界及 1 输出 Token，合计至少需预留 USD {total:f}。')
+    max_requests = info['requests']+refresh_requests
     info['full_price_budget'] = dict(input_usd_per_million=input_rate,output_usd_per_million=output_rate,
                                      phase_full_price_usd=format(worst,'f'),previous_cache_full_price_usd=format(prior_cost,'f'),
-                                     planned_full_price_usd=format(worst+prior_cost,'f'),max_cost_usd=ceiling,
-                                     input_tokens_upper=info['requests']*info['max_input_tokens'],
-                                     output_tokens_upper=info['requests'])
+                                     cache_refresh_full_price_usd=format(refresh_cost,'f'),
+                                     planned_full_price_usd=format(total,'f'),max_cost_usd=ceiling,
+                                     input_tokens_upper=max_requests*info['max_input_tokens'],
+                                     output_tokens_upper=max_requests)
     return info,checkpoint.freeze(info)
 
 
@@ -196,7 +218,7 @@ def execute_cache(info, digest, directory, secret):
     try:
         with (out/'results.jsonl').open('x',encoding='utf-8') as journal:
             for i in range(1,info['requests']+1):
-                if i>info['warmup'] and info['wait_s']:
+                if i>(1 if info.get('gate_only') else info['warmup']) and info['wait_s']:
                     time.sleep(info['wait_s'])
                 row=observe(info['endpoint'],make_body(i),start,secret,info['timeout_s'],i,0,time.monotonic(),
                             session_id=info['session_id'])
@@ -204,7 +226,8 @@ def execute_cache(info, digest, directory, secret):
                 print(json.dumps(row,ensure_ascii=False),file=journal,flush=True)
                 os.fsync(journal.fileno())
                 issue=cache_check(row,info)
-                if issue not in (None,'cache_usage_unreported','cache_below_goal'):
+                if (issue not in (None,'cache_usage_unreported','cache_below_goal')
+                        or (info.get('gate_only') and i>info['warmup'] and issue)):
                     reason=issue
                     break
     except KeyboardInterrupt:
@@ -221,6 +244,26 @@ def execute_cache(info, digest, directory, secret):
         csvfile(out/'attempts.csv',rows,('finished_s',*RATE_FIELDS))
         print(json.dumps(summary,ensure_ascii=False),flush=True)
     return 0 if reason=='finished' and verdict['cache_verified'] else 4
+
+
+def execute_tpm(info,digest,directory,secret):
+    wait_for_cooldown(info['earliest_start_unix'])
+    refresh=info['cache_refresh']
+    refresh_plan=refresh['plan']
+    body=cache_body(info)
+    used_suffixes=refresh_plan['body_offset']+refresh_plan['requests']
+
+    def verify_start(out):
+        idle=time.time()-info['cache_evidence']['completed_at_unix']
+        if not info['force_cache_refresh'] and 0 <= idle <= info['cache_max_idle_s']:
+            return dict(cache_verified=True,mode='recent_preflight',attempted=0)
+        proof=out/'cache-refresh'
+        code=execute_cache(refresh_plan,refresh['digest'],proof,secret)
+        summary=json.loads((proof/'summary.json').read_text())
+        return dict(cache_verified=code==0,mode='refreshed',attempted=summary['scheduled'],reason=summary['reason'])
+
+    return execute(info,digest,directory,secret,body_for=lambda i:body(i+used_suffixes),
+                   classify=lambda row:cache_check(row,info),before_ramp=verify_start)
 
 
 def main():
@@ -259,8 +302,12 @@ def main():
                 rpm.add_argument('--known-rpm',type=int)
                 rpm.add_argument('--rpm-from',type=Path)
                 p.add_argument('--cache-from',type=Path,required=True)
-                p.add_argument('--tpm-rates',required=True)
+                target=p.add_mutually_exclusive_group()
+                target.add_argument('--target-tpm',type=int)
+                target.add_argument('--tpm-rates')
                 p.add_argument('--concurrency',type=int,default=16)
+                p.add_argument('--cache-max-idle',type=int,default=30)
+                p.add_argument('--refresh-cache',action='store_true')
     replay=modes.add_parser('replay-cache')
     replay.add_argument('--from-run',type=Path,required=True)
     a=parser.parse_args()
@@ -279,10 +326,7 @@ def main():
     secret=bound or audit.credential(a.credential,info['endpoint'])
     if a.stage=='cache':
         return execute_cache(info,digest,a.out,secret)
-    wait_for_cooldown(info['earliest_start_unix'])
-    body=cache_body(info)
-    return execute(info,digest,a.out,secret,body_for=lambda i:body(i+info['cache_requests']),
-                   classify=lambda row:cache_check(row,info))
+    return execute_tpm(info,digest,a.out,secret)
 
 
 if __name__=='__main__':

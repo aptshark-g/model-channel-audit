@@ -18,6 +18,11 @@ def sha(data):
     return hashlib.sha256(data if isinstance(data,bytes) else data.encode()).hexdigest()
 
 ROUTES={'chat':'/chat/completions','anthropic':'/messages','responses':'/responses','gemini':'/models'}
+TOKEN_RATE_HEADERS = ('X-RateLimit-Limit-Tokens','X-RateLimit-Remaining-Tokens','X-RateLimit-Reset-Tokens',
+                      'X-RateLimit-Limit-Project-Tokens','X-RateLimit-Remaining-Project-Tokens',
+                      'X-RateLimit-Reset-Project-Tokens')
+RATE_HEADERS = ('Retry-After','X-RateLimit-Limit-Requests','X-RateLimit-Remaining-Requests',
+                'X-RateLimit-Reset-Requests',*TOKEN_RATE_HEADERS)
 
 def api_for(endpoint):
     path=urlsplit(endpoint).path
@@ -504,8 +509,7 @@ def request(endpoint, body, token, timeout, retry_tls=False, recording=None, *, 
             if response.getheader(h):
                 r['rid']=response.getheader(h)
                 break
-        for h in ('Retry-After','X-RateLimit-Limit-Requests','X-RateLimit-Remaining-Requests','X-RateLimit-Reset-Requests',
-                  'X-RateLimit-Limit-Tokens','X-RateLimit-Remaining-Tokens','X-RateLimit-Reset-Tokens'):
+        for h in RATE_HEADERS:
             if response.getheader(h):r[h]=response.getheader(h)
         stream='text/event-stream' in (response.getheader('Content-Type') or '').lower()
         cap.stream=stream

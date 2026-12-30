@@ -11,12 +11,9 @@ import checkpoint
 from connect import Cancelled, CredentialError, SOURCES, model_ids, normalize
 from diagnosis import retry_seconds
 from report import csvfile
-from transport import ROUTES, api_for, redact, request, sha, wire_body
+from transport import RATE_HEADERS, ROUTES, api_for, redact, request, sha, wire_body
 
 TINY = 'Reply only with the digit 1.'
-RATE_HEADERS = ('Retry-After', 'X-RateLimit-Limit-Requests', 'X-RateLimit-Remaining-Requests',
-                'X-RateLimit-Reset-Requests', 'X-RateLimit-Limit-Tokens',
-                'X-RateLimit-Remaining-Tokens', 'X-RateLimit-Reset-Tokens')
 FIELDS = ('i','model','planned_s','begin_s','sent_s','duration_s','status','verdict','admitted','finish',
           'pt','ct','rt','cached','generated_for_guard','rid','failure','error_phase','error_code','error',*RATE_HEADERS)
 

@@ -14,7 +14,7 @@ from connect import Cancelled, CredentialError, SOURCES, model_ids, normalize
 from diagnosis import retry_seconds
 from quota import FIELDS, RATE_HEADERS, TINY, amount, batch_summary, generated_tokens, timed_window
 from report import csvfile
-from transport import ROUTES, api_for, redact, request, sha, wire_body
+from transport import ROUTES, TOKEN_RATE_HEADERS, api_for, redact, request, sha, wire_body
 
 
 def rates_from(value):
@@ -26,6 +26,13 @@ def rates_from(value):
 
 
 RATE_FIELDS = ('at','headers','request_sha','response_id',*FIELDS)
+DEFAULT_TPM_TARGET = 10_000_000
+
+
+def tpm_sizing(target, rpm, headers):
+    return dict(planning_target_input_tpm=target,rpm_basis=rpm,
+                minimum_input_tokens_per_request=(target+rpm-1)//rpm if rpm else None,
+                advertised_token_headers={h:headers[h] for h in TOKEN_RATE_HEADERS if h in headers})
 
 
 def read_run(directory, stage, endpoint=None, models=None):
@@ -87,6 +94,9 @@ def prepare(a):
     models = model_ids(a.model)
     confirm_from = getattr(a,'confirm_from',None)
     confirm = None
+    target_tpm = getattr(a,'target_tpm',DEFAULT_TPM_TARGET)
+    if target_tpm<1:
+        raise ValueError('目标输入 TPM 需为正整数。')
     if confirm_from is not None:
         if a.rates is not None:
             raise ValueError('复测使用上轮无异常档位，不能同时手填 --rates。')
@@ -104,6 +114,7 @@ def prepare(a):
     info = dict(stage='rpm',endpoint=endpoint,models=models,rates=rates,rpm=rates[-1],
                 concurrency=a.concurrency,timeout_s=a.timeout,requests=sum(rates),output_cap=1,
                 input_bytes_total=sum(rates)*len(TINY),total_output_cap=sum(rates),prompt=TINY,
+                tpm_planning=tpm_sizing(target_tpm,rates[-1],{}),
                 supported_stop=['first_429','first_non_quota_failure','reported_output_over_one','inadequate_pacing'])
     if confirm is not None:
         info['confirmation'] = confirm
@@ -158,7 +169,7 @@ def first_rate_window(rows, classify=outcome):
                 elapsed_s=reject['finished_s'],rid=reject.get('rid'))
 
 
-def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
+def execute(info,digest,out,secret,*,body_for=None,classify=outcome,before_ramp=None):
     if body_for is None:
         bodies = [wire_body(api_for(info['endpoint']),m,[dict(role='user',content=TINY)],
                             1,False,'default',False) for m in info['models']]
@@ -174,7 +185,9 @@ def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
     reason='ceiling_not_reached'
     waiting={}
     last_index=0
+    last_dispatch=None
     first_failure=None
+    cache_start=None
 
     with (out/'results.jsonl').open('x',encoding='utf-8') as journal, ThreadPoolExecutor(max_workers=info['concurrency']) as pool:
         def consume(timeout):
@@ -191,10 +204,16 @@ def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
                     first_failure=why
 
         try:
+            if before_ramp is not None:
+                cache_start=before_ramp(out)
+                if not cache_start['cache_verified']:
+                    reason='cache_refresh_failed'
+                    return 4
             for level in info['rates']:
-                if levels and info.get('rung_cooldown_s'):
-                    time.sleep(info['rung_cooldown_s'])
+                interval=60/level
                 due=time.monotonic()
+                if last_dispatch is not None:
+                    due=max(due,last_dispatch+interval)
                 rung_start=len(rows)
                 dispatched=0
                 print(json.dumps({'stage_rpm':level,'running_upper_bound':level},ensure_ascii=False),flush=True)
@@ -209,10 +228,16 @@ def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
                     if time.monotonic()<due:time.sleep(due-time.monotonic())
                     consume(0)
                     if first_failure:break
+                    now=time.monotonic()
+                    if (info['stage']=='tpm' and last_dispatch is not None
+                            and now-last_dispatch>max(info.get('cache_max_idle_s',30),2*interval)):
+                        first_failure='client_idle_gap'
+                        break
                     serial+=1
                     body=body_for(serial)
                     intended=due
-                    due=max(due,time.monotonic())+60/level
+                    last_dispatch=time.monotonic()
+                    due=max(due,last_dispatch)+interval
                     future=pool.submit(observe,info['endpoint'],body,start,secret,info['timeout_s'],
                                        serial,level,intended,session_id=info.get('session_id'))
                     waiting[future]=serial
@@ -253,7 +278,10 @@ def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
                 summary['clean_rung_floor']=clean
                 if 'confirmation' in info:
                     summary['confirmed_rpm_floor']=min(clean,info['confirmation']['source_clean_rpm']) if reason=='ceiling_not_reached' else 0
+                summary['tpm_planning']=tpm_sizing(info['tpm_planning']['planning_target_input_tpm'],
+                                                  summary.get('confirmed_rpm_floor',clean),summary['rate_headers'])
             else:
+                summary['cache_start']=cache_start
                 summary['full_price_budget']=info['full_price_budget']
                 summary['rpm_evidence']=info['rpm_evidence']
                 summary['clean_input_tpm_floor']=max(
@@ -275,6 +303,7 @@ def main():
     p.add_argument('--api',choices=ROUTES)
     p.add_argument('--rates')
     p.add_argument('--confirm-from',type=Path)
+    p.add_argument('--target-tpm',type=int,default=DEFAULT_TPM_TARGET)
     p.add_argument('--concurrency',type=int,default=36)
     p.add_argument('--timeout',type=int,default=25)
     p.add_argument('--context-stdin',action='store_true')
