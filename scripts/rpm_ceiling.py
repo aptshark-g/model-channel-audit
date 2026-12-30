@@ -255,6 +255,7 @@ def execute(info,digest,out,secret,*,body_for=None,classify=outcome):
                     summary['confirmed_rpm_floor']=min(clean,info['confirmation']['source_clean_rpm']) if reason=='ceiling_not_reached' else 0
             else:
                 summary['full_price_budget']=info['full_price_budget']
+                summary['rpm_evidence']=info['rpm_evidence']
                 summary['clean_input_tpm_floor']=max(
                     (v['rung_admitted_input_peak_60'] for v in levels
                      if v['cache_validated_requests']==v['dispatched']==v['target_rpm']

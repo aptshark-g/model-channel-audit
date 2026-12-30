@@ -9,7 +9,7 @@ description: Audit model API delivery, latency, token reporting and answer quali
 
 ## 低成本 RPM 与 TPM 探测
 
-先核对已知 RPM、型号和配额范围。小额验证用 `quota.py`。实测边界用 `rpm_ceiling.py` 按实际滚动 60 秒找无异常档，再用 `--confirm-from` 复测。判断长请求能否按缓存成本跑时，先用 `capacity.py plan cache` 校准同一型号、请求前缀和请求头，预热后逐笔验证连续命中。无缓存用量、命中不足、报价或授权预算不完整时保留结果并停在预检。缓存通过且 RPM 已复测后，用 `capacity.py plan tpm` 按所有缓存均失效的费用核对累计预算，取得授权后才逐档执行。实际请求继续校验命中和用量，异常停发，不自动升档重试。[限额测试入口、预算与证据规则](references/stages.md#低成本-rpm-与-tpm-探测)。
+先用 `capacity.py plan cache` 做低成本缓存预检。固定接口、型号、前缀和请求头，输入超过所测型号的缓存门槛，输出上限 1。预热后记录逐笔缓存量和连续命中情况。再核对用户是否知道同一 Key、接口、型号的 RPM。缓存不稳定仍可测 RPM，长请求 TPM 暂停。已知且适用时用 `--known-rpm`，无需重测。未知时才用极短输入、1 token 输出做 RPM 探测，按需要选择最少档位，并用 `rpm_ceiling.py --confirm-from` 复测无异常档。最后用可用 RPM 和目标 TPM 选择输入规模。核对该尺寸的前缀缓存与全价预算，复用已有合格证据。用 `capacity.py plan tpm` 预览，经授权后按实际输入 Token 逐档验证，异常停发。细节见[限额测试入口、预算与证据规则](references/stages.md#低成本-rpm-与-tpm-探测)。
 
 ## 网关的原生协议与备用协议
 

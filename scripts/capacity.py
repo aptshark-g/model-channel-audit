@@ -125,15 +125,29 @@ def prepare(a):
         info['request_hashes'] = [sha(json.dumps(body(i),ensure_ascii=False,separators=(',',':')))
                                   for i in range(1,info['requests']+1)]
     else:
-        rpm_plan, rpm, rpm_rows, rpm_hash = read_run(a.rpm_from,'rpm',endpoint,models)
-        floor = rpm.get('confirmed_rpm_floor')
-        confirmation = rpm_plan.get('confirmation')
-        if (not confirmation or rpm['reason']!='ceiling_not_reached' or type(floor) is not int or floor<2
-                or floor!=min(clean_floor(rpm_rows,rpm_plan['rates']),confirmation['source_clean_rpm'])):
-            raise ValueError('需要同一接口及单一型号的无异常 RPM 复测报告。初探峰值不能用于长请求。')
         cache, cache_summary, cache_rows, cache_hash, verdict = checked_cache_run(a.cache_from,endpoint,models)
         if not verdict['cache_verified'] or cache_summary.get('reason')!='finished':
             raise ValueError('同一请求配方的缓存预热未达到连续命中门槛。')
+        earliest = cooldown_until(cache_summary,cache_rows)
+        known_rpm = a.known_rpm
+        if a.rpm_from is not None and known_rpm is not None:
+            raise ValueError('已知 RPM 和实测报告只选择一种。')
+        if known_rpm is not None:
+            if known_rpm<2:
+                raise ValueError('已知 RPM 至少为 2，并适用于同一 Key、接口和型号。')
+            floor = known_rpm
+            rpm_evidence = dict(source='user_known',rpm=floor)
+        elif a.rpm_from is not None:
+            rpm_plan, rpm, rpm_rows, rpm_hash = read_run(a.rpm_from,'rpm',endpoint,models)
+            floor = rpm.get('confirmed_rpm_floor')
+            confirmation = rpm_plan.get('confirmation')
+            if (not confirmation or rpm['reason']!='ceiling_not_reached' or type(floor) is not int or floor<2
+                    or floor!=min(clean_floor(rpm_rows,rpm_plan['rates']),confirmation['source_clean_rpm'])):
+                raise ValueError('需要同一接口及单一型号的无异常 RPM 复测报告。初探峰值不能用于长请求。')
+            rpm_evidence = dict(source='confirmed_run',rpm=floor,digest=rpm['digest'],journal_sha=rpm_hash)
+            earliest = max(earliest,cooldown_until(rpm,rpm_rows))
+        else:
+            raise ValueError('缓存连续命中已通过。请核对同一 Key、接口和型号的已知 RPM；未知时先低成本探测并复测。')
         previous_budget=cache['full_price_budget']
         if previous_budget['input_usd_per_million']!=input_rate or previous_budget['output_usd_per_million']!=output_rate:
             raise ValueError('缓存预检和 TPM 必须用同一报价核算。')
@@ -144,16 +158,21 @@ def prepare(a):
             raise ValueError('提供 1–5 档递增输入 TPM，并发限制 1–64。')
         calibrated = verdict['min_input_tokens']
         rates = [(target+calibrated-1)//calibrated for target in targets]
-        if len(set(rates))!=len(rates) or min(rates)<2 or max(rates)>floor or sum(rates)>1200:
-            raise ValueError('校准后的档位重叠、低于每分钟两笔、超过复测 RPM 或总请求数限制。')
+        minimum_input = (targets[-1]+floor-1)//floor
+        if rates[-1]>floor:
+            raise ValueError(f'目标 TPM 超过可用 RPM。按 {floor} RPM，每笔至少需要 {minimum_input} 个实测输入 Token，请先验证对应长前缀。')
+        if len(set(rates))!=len(rates) or min(rates)<2 or sum(rates)>1200:
+            raise ValueError('校准后的档位重叠、低于每分钟两笔或超过总请求数限制。')
         for k in ('input_bytes','max_input_tokens','min_cache_ratio','seed','session_id','exact_body'):
             info[k]=cache[k]
         info.update(rpm=rates[-1], rates=rates, tpm_targets={str(r):t for r,t in zip(rates,targets)},
                     concurrency=a.concurrency,requests=sum(rates),calibrated_input_tokens=calibrated,
-                    cache_requests=cache['requests'], rung_cooldown_s=60, confirmed_rpm_floor=floor,
-                    rpm_evidence=dict(digest=rpm['digest'],journal_sha=rpm_hash),
+                    cache_requests=cache['requests'],rung_cooldown_s=60,rpm_budget=floor,
+                    minimum_input_tokens_per_request=minimum_input,rpm_evidence=rpm_evidence,
                     cache_evidence=dict(digest=cache_summary['digest'],journal_sha=cache_hash),
-                    earliest_start_unix=max(cooldown_until(rpm,rpm_rows),cooldown_until(cache_summary,cache_rows)))
+                    earliest_start_unix=earliest)
+        if rpm_evidence['source']=='confirmed_run':
+            info['confirmed_rpm_floor'] = floor
     worst = full_price(info['requests'],info['max_input_tokens'],input_rate,output_rate)
     if worst+prior_cost>Decimal(ceiling):
         raise ValueError(f'全价预算不足。按输入上界及 1 输出 Token，合计至少需预留 USD {worst+prior_cost:f}。')
@@ -236,7 +255,9 @@ def main():
                 p.add_argument('--session-id')
                 p.add_argument('--exact-body',action='store_true')
             else:
-                p.add_argument('--rpm-from',type=Path,required=True)
+                rpm=p.add_mutually_exclusive_group()
+                rpm.add_argument('--known-rpm',type=int)
+                rpm.add_argument('--rpm-from',type=Path)
                 p.add_argument('--cache-from',type=Path,required=True)
                 p.add_argument('--tpm-rates',required=True)
                 p.add_argument('--concurrency',type=int,default=16)

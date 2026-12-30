@@ -1484,6 +1484,7 @@ def test_capacity_workflow(tmp):
 
     a.stage='tpm'
     a.rpm_from=confirm
+    a.known_rpm=None
     a.cache_from=out
     a.concurrency=2
     a.tpm_rates='180000,360000'
@@ -1501,6 +1502,25 @@ def test_capacity_workflow(tmp):
     try:capacity.prepare(a)
     except ValueError as error:require('复测报告' in str(error),'require independently confirmed RPM')
     else:raise AssertionError('initial RPM run accepted as confirmation')
+    a.rpm_from=None
+    try:capacity.prepare(a)
+    except ValueError as error:require('缓存连续命中已通过' in str(error),'ask about RPM after cache verification')
+    else:raise AssertionError('TPM was planned before RPM was supplied')
+    with patch.object(capacity,'checked_cache_run',return_value=(cache,{},rows,'fixture',{'cache_verified':False})):
+        try:capacity.prepare(a)
+        except ValueError as error:require('缓存预热未达到' in str(error),'stop at cache before asking about RPM')
+        else:raise AssertionError('unverified cache bypassed')
+    a.known_rpm=4
+    known,known_digest=capacity.prepare(a)
+    require(known['rates']==load['rates'] and known['full_price_budget']==load['full_price_budget'],
+            'known RPM plans the same work and costs without replaying RPM')
+    require(known['rpm_evidence']==dict(source='user_known',rpm=4)
+            and 'confirmed_rpm_floor' not in known and known_digest!=digest,'known RPM has separate provenance')
+    require(known['minimum_input_tokens_per_request']==90000,'derive minimum input from the RPM budget')
+    a.tpm_rates='360001'
+    try:capacity.prepare(a)
+    except ValueError as error:require('90001' in str(error),'explain the smallest viable input size')
+    else:raise AssertionError('plan exceeded known RPM')
     sample=dict(status=200,admitted=True,generated_for_guard=1,pt=90000,cached=None)
     require(capacity.cache_check(sample,load)=='cache_usage_unreported','missing later cache usage stops the ramp')
     require(capacity.cache_check(dict(sample,pt=100001),load)=='input_limit_not_respected','report actual token overrun')
